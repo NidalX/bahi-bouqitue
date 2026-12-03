@@ -332,7 +332,7 @@ export function AdminDashboard({
     );
 
     const unsubAll = subscribeAdminAllCollections((partial) => {
-      if (partial.products && partial.products.length > 0) {
+      if (partial.products) {
         setLocalProducts(partial.products);
       }
       if (partial.offices && partial.offices.length > 0) {
