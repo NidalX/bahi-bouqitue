@@ -8,5 +8,10 @@
       "source": "/((?!api/|robots\\.txt|sitemap\\.xml|assets/).*)",
       "destination": "/index.html"
     }
-  ]
+  ],
+  "functions": {
+    "api/**/*.ts": {
+      "includeFiles": "firebase-applet-config.json"
+    }
+  }
 }
