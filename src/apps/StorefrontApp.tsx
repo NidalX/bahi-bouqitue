@@ -219,25 +219,26 @@ export function StorefrontApp() {
     fetchStorefrontCatalogFromFirestore()
       .then((catalog) => {
         if (!active) return;
-        if (catalog.products.length > 0 || catalog.socials.length > 0) {
-          setFirestoreSnap((prev) => ({
-            ...prev,
-            ...(catalog.products.length > 0 ? { products: catalog.products } : {}),
-            ...(catalog.socials.length > 0 ? { socials: catalog.socials } : {}),
-          }));
-          if (catalog.products.length > 0) {
-            try {
-              const serialized = JSON.stringify(catalog.products.slice(0, 60));
-              if (serialized.length <= 2_500_000) {
-                localStorage.setItem(PRODUCTS_CACHE_KEY, serialized);
-              }
-            } catch {
-              // Ignore quota errors
+        setFirestoreSnap((prev) => ({
+          ...prev,
+          products: catalog.products,
+          ...(catalog.socials.length > 0 ? { socials: catalog.socials } : {}),
+        }));
+        if (catalog.products.length > 0) {
+          try {
+            const serialized = JSON.stringify(catalog.products.slice(0, 60));
+            if (serialized.length <= 2_500_000) {
+              localStorage.setItem(PRODUCTS_CACHE_KEY, serialized);
             }
+          } catch {
+            // Ignore quota errors
           }
-        }
-        if (catalog.products.length === 0) {
-          loadExpressFallback();
+        } else {
+          try {
+            localStorage.removeItem(PRODUCTS_CACHE_KEY);
+          } catch {
+            // Ignore storage errors
+          }
         }
       })
       .catch(() => {
@@ -270,8 +271,8 @@ export function StorefrontApp() {
   const store: PublicStoreState = useMemo(() => {
     return {
       products:
-        (firestoreSnap.products?.length ?? 0) > 0
-          ? firestoreSnap.products!
+        firestoreSnap.products !== undefined
+          ? firestoreSnap.products
           : fallbackStore.products,
       offices:
         (firestoreSnap.offices?.length ?? 0) > 0

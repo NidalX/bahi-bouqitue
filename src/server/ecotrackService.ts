@@ -78,12 +78,31 @@ export function resolveSafeEcoTrackBaseUrl(rawUrl?: string): string {
   }
 }
 
+function readCleanEnv(...keys: string[]): string {
+  for (const key of keys) {
+    const raw = process.env[key];
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      return raw
+        .trim()
+        .replace(/^["']|["']$/g, '')
+        .trim();
+    }
+  }
+  return '';
+}
+
 function getEcoTrackToken(): string {
-  return String(process.env.ECOTRACK_API_TOKEN || '').trim();
+  return readCleanEnv('ECOTRACK_API_TOKEN', 'ECOTRACK_TOKEN', 'WORLD_EXPRESS_TOKEN');
+}
+
+function getEcoTrackBaseUrl(): string {
+  return resolveSafeEcoTrackBaseUrl(
+    readCleanEnv('ECOTRACK_BASE_URL', 'ECOTRACK_URL', 'WORLD_EXPRESS_BASE_URL')
+  );
 }
 
 export function getEcoTrackServerStatus(): EcoTrackStatusResult {
-  const baseUrl = resolveSafeEcoTrackBaseUrl(process.env.ECOTRACK_BASE_URL);
+  const baseUrl = getEcoTrackBaseUrl();
   const token = getEcoTrackToken();
   return {
     configured: Boolean(token),
@@ -155,7 +174,7 @@ async function fetchRawWithTimeout(
 }
 
 export async function verifyEcoTrackConnection(): Promise<EcoTrackStatusResult> {
-  const baseUrl = resolveSafeEcoTrackBaseUrl(process.env.ECOTRACK_BASE_URL);
+  const baseUrl = getEcoTrackBaseUrl();
   const token = getEcoTrackToken();
   if (!token) {
     return { configured: false, verified: false, baseUrl };
@@ -438,7 +457,7 @@ export async function createEcoTrackParcel(
   input: CreateEcoTrackParcelInput
 ): Promise<EcoTrackCreateResult> {
   const token = getEcoTrackToken();
-  const baseUrl = resolveSafeEcoTrackBaseUrl(process.env.ECOTRACK_BASE_URL);
+  const baseUrl = getEcoTrackBaseUrl();
 
   if (!token) {
     return {

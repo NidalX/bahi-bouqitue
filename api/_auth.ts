@@ -3,6 +3,7 @@ import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import fs from 'fs';
 import type { IncomingMessage, ServerResponse } from 'http';
 import path from 'path';
+import { fileURLToPath } from 'url';
 
 export interface ServerlessRequest extends IncomingMessage {
   body?: unknown;
@@ -20,18 +21,34 @@ const BOOTSTRAPPED_ADMIN_EMAILS = new Set(
 );
 
 function resolveProjectId(): string | null {
-  const fromEnv = (process.env.FIREBASE_PROJECT_ID || '').trim();
+  const fromEnv = (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    ''
+  )
+    .trim()
+    .replace(/^["']|["']$/g, '');
   if (fromEnv) return fromEnv;
-  try {
-    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (!fs.existsSync(cfgPath)) return null;
-    const raw = fs.readFileSync(cfgPath, 'utf-8');
-    const parsed = JSON.parse(raw) as { projectId?: string };
-    if (!parsed.projectId || parsed.projectId === 'remixed-project-id') return null;
-    return parsed.projectId;
-  } catch {
-    return null;
+
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(__dirname, '../firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+
+  for (const cfgPath of candidates) {
+    try {
+      if (!fs.existsSync(cfgPath)) continue;
+      const raw = fs.readFileSync(cfgPath, 'utf-8');
+      const parsed = JSON.parse(raw) as { projectId?: string };
+      if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
+        return parsed.projectId;
+      }
+    } catch {
+      // Try next candidate
+    }
   }
+  return null;
 }
 
 function getFirebaseAdminApp() {

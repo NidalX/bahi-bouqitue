@@ -2,13 +2,13 @@ import type { ServerResponse } from 'http';
 import {
   createEcoTrackParcel,
   type CreateEcoTrackParcelInput,
-} from '../../src/server/ecotrackService.ts';
+} from '../../src/server/ecotrackService';
 import {
   readJsonBody,
   requireServerlessAdmin,
   sendJson,
   type ServerlessRequest,
-} from '../_auth.ts';
+} from '../_auth';
 
 export default async function handler(req: ServerlessRequest, res: ServerResponse) {
   if (req.method !== 'POST') {

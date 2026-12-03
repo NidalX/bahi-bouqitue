@@ -1,6 +1,6 @@
 import type { ServerResponse } from 'http';
-import { verifyEcoTrackConnection } from '../../src/server/ecotrackService.ts';
-import { requireServerlessAdmin, sendJson, type ServerlessRequest } from '../_auth.ts';
+import { verifyEcoTrackConnection } from '../../src/server/ecotrackService';
+import { requireServerlessAdmin, sendJson, type ServerlessRequest } from '../_auth';
 
 export default async function handler(req: ServerlessRequest, res: ServerResponse) {
   if (req.method !== 'GET') {

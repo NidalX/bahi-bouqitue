@@ -213,6 +213,7 @@ export function AdminDashboard({
     verified?: boolean;
     wilayasCount?: number;
     baseUrl: string;
+    statusError?: string;
   }>({
     loading: true,
     configured: false,
@@ -373,25 +374,38 @@ export function AdminDashboard({
         const res = await fetch('/api/ecotrack/status', {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (!res.ok) {
-          setEcotrackStatus((prev) => ({ ...prev, loading: false }));
+        const ct = res.headers.get('content-type') || '';
+        const payload = ct.includes('application/json')
+          ? ((await res.json()) as {
+              configured?: boolean;
+              verified?: boolean;
+              wilayasCount?: number;
+              baseUrl?: string;
+              error?: string;
+            })
+          : null;
+        if (!res.ok || !payload) {
+          setEcotrackStatus((prev) => ({
+            ...prev,
+            loading: false,
+            statusError: payload?.error || `تعذر التحقق من الخادم (HTTP ${res.status})`,
+          }));
           return;
         }
-        const payload = (await res.json()) as {
-          configured?: boolean;
-          verified?: boolean;
-          wilayasCount?: number;
-          baseUrl?: string;
-        };
         setEcotrackStatus({
           loading: false,
           configured: Boolean(payload.configured),
           verified: Boolean(payload.verified),
           wilayasCount: payload.wilayasCount,
           baseUrl: payload.baseUrl || 'https://world-express.ecotrack.dz',
+          statusError: payload.error,
         });
       } catch {
-        setEcotrackStatus((prev) => ({ ...prev, loading: false }));
+        setEcotrackStatus((prev) => ({
+          ...prev,
+          loading: false,
+          statusError: 'تعذر الاتصال بمسار /api/ecotrack/status على الخادم',
+        }));
       }
     })();
 
@@ -518,7 +532,7 @@ export function AdminDashboard({
   };
 
   const refreshEcoTrackStatus = async () => {
-    setEcotrackStatus((prev) => ({ ...prev, loading: true }));
+    setEcotrackStatus((prev) => ({ ...prev, loading: true, statusError: undefined }));
     try {
       const token = await getAuthToken();
       if (!token) {
@@ -528,25 +542,38 @@ export function AdminDashboard({
       const res = await fetch('/api/ecotrack/status', {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.ok) {
-        const payload = (await res.json()) as {
-          configured?: boolean;
-          verified?: boolean;
-          wilayasCount?: number;
-          baseUrl?: string;
-        };
+      const ct = res.headers.get('content-type') || '';
+      const payload = ct.includes('application/json')
+        ? ((await res.json()) as {
+            configured?: boolean;
+            verified?: boolean;
+            wilayasCount?: number;
+            baseUrl?: string;
+            error?: string;
+          })
+        : null;
+      if (res.ok && payload) {
         setEcotrackStatus({
           loading: false,
           configured: Boolean(payload.configured),
           verified: Boolean(payload.verified),
           wilayasCount: payload.wilayasCount,
           baseUrl: payload.baseUrl || 'https://world-express.ecotrack.dz',
+          statusError: payload.error,
         });
       } else {
-        setEcotrackStatus((prev) => ({ ...prev, loading: false }));
+        setEcotrackStatus((prev) => ({
+          ...prev,
+          loading: false,
+          statusError: payload?.error || `تعذر التحقق من الخادم (HTTP ${res.status})`,
+        }));
       }
     } catch {
-      setEcotrackStatus((prev) => ({ ...prev, loading: false }));
+      setEcotrackStatus((prev) => ({
+        ...prev,
+        loading: false,
+        statusError: 'تعذر الاتصال بمسار /api/ecotrack/status على الخادم',
+      }));
     }
   };
 
@@ -566,14 +593,6 @@ export function AdminDashboard({
   };
 
   const handleSendOrderToEcoTrack = async (ord: Order) => {
-    if (!ecotrackStatus.configured && !ecotrackStatus.loading) {
-      setShowEcoTrackSettings(true);
-      setErrorBanner(
-        'مفتاح API غير مضبوط بعد: أضف ECOTRACK_API_TOKEN في متغيرات البيئة (Secrets أو Vercel) ثم أعد المحاولة.'
-      );
-      return;
-    }
-
     setSyncingEcoTrackOrderId(ord.id);
     setErrorBanner('');
     try {
@@ -617,21 +636,34 @@ export function AdminDashboard({
         }),
       });
 
-      const payload = (await res.json()) as {
-        ok?: boolean;
-        tracking?: string;
-        validated?: boolean;
-        ecotrackStatus?: string;
-        syncedAt?: string;
-        error?: string;
-      };
+      const ct = res.headers.get('content-type') || '';
+      const payload = ct.includes('application/json')
+        ? ((await res.json()) as {
+            ok?: boolean;
+            tracking?: string;
+            validated?: boolean;
+            ecotrackStatus?: string;
+            syncedAt?: string;
+            error?: string;
+          })
+        : null;
 
-      if (!res.ok || !payload.ok || !payload.tracking) {
+      if (!res.ok || !payload?.ok || !payload?.tracking) {
         if (res.status === 503) {
           setShowEcoTrackSettings(true);
         }
-        throw new Error(payload.error || 'رفض خادم World Express إنشاء الشحنة');
+        throw new Error(
+          payload?.error || `رفض خادم التوصيل الطلب (HTTP ${res.status})`
+        );
       }
+
+      setEcotrackStatus((prev) => ({
+        ...prev,
+        loading: false,
+        configured: true,
+        verified: true,
+        statusError: undefined,
+      }));
 
       const nextStatus: OrderStatus | undefined =
         ord.status === 'delivered' ? undefined : 'shipping';
@@ -1651,21 +1683,28 @@ export function AdminDashboard({
                     </div>
                   </div>
 
-                  {!ecotrackStatus.configured && (
-                    <div className="rounded-lg bg-[#FDF8F1] border border-[#D2A773] p-3 text-xs text-[#7A5326] space-y-1">
-                      <p className="font-bold">لإتمام الربط بأمان دون كشف مفتاح الـ API في المتصفح:</p>
-                      <p>
-                        انسخ الـ API Token من حسابك في{' '}
-                        <span dir="ltr" className="font-mono-num font-semibold">
-                          world-express.ecotrack.dz
-                        </span>{' '}
-                        وأضفه في متغيرات البيئة باسم{' '}
-                        <code dir="ltr" className="font-mono-num bg-white px-1.5 py-0.5 rounded font-bold">
-                          ECOTRACK_API_TOKEN
-                        </code>{' '}
-                        (في لوحة Secrets هنا أو Environment Variables في Vercel).
-                      </p>
+                  {ecotrackStatus.statusError ? (
+                    <div className="rounded-lg bg-[#FDF2F2] border border-[#C53030]/25 p-3 text-xs text-[#9B1C1C] space-y-1">
+                      <p className="font-bold">تنبيه من مسار الخادم (/api/ecotrack/status):</p>
+                      <p>{ecotrackStatus.statusError}</p>
                     </div>
+                  ) : (
+                    !ecotrackStatus.configured && (
+                      <div className="rounded-lg bg-[#FDF8F1] border border-[#D2A773] p-3 text-xs text-[#7A5326] space-y-1">
+                        <p className="font-bold">لإتمام الربط بأمان دون كشف مفتاح الـ API في المتصفح:</p>
+                        <p>
+                          انسخ الـ API Token من حسابك في{' '}
+                          <span dir="ltr" className="font-mono-num font-semibold">
+                            world-express.ecotrack.dz
+                          </span>{' '}
+                          وأضفه في متغيرات البيئة باسم{' '}
+                          <code dir="ltr" className="font-mono-num bg-white px-1.5 py-0.5 rounded font-bold">
+                            ECOTRACK_API_TOKEN
+                          </code>{' '}
+                          (في لوحة Secrets هنا أو Environment Variables في Vercel ثم أعد النشر Redeploy).
+                        </p>
+                      </div>
+                    )
                   )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
