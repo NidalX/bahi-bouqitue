@@ -2340,7 +2340,7 @@ export function AdminDashboard({
                               <img
                                 src={imgUrl}
                                 alt={`صورة ${idx + 1}`}
-                                className="h-14 w-14 rounded object-cover"
+                                className="h-14 w-14 rounded object-contain bg-white border border-black/6"
                               />
                               <span className="text-[11px] font-mono-num font-bold text-[#4A4C52] px-0.5">
                                 {idx + 1}
@@ -2566,7 +2566,7 @@ export function AdminDashboard({
                             src={allImages[0] || prod.image}
                             alt={prod.name}
                             referrerPolicy="no-referrer"
-                            className="h-20 w-24 sm:h-24 sm:w-28 rounded-lg object-cover bg-[#ECECE8]"
+                            className="h-24 w-20 sm:h-28 sm:w-24 rounded-lg object-contain bg-[#F7F7F5] border border-black/6"
                           />
                           {prod.image.startsWith('/uploads/') && (
                             <span className="text-[10px] font-semibold text-[#9B1C1C] text-center max-w-[115px] leading-tight">
@@ -2684,7 +2684,7 @@ export function AdminDashboard({
                               src={imgUrl}
                               alt={`${prod.name} ${idx + 1}`}
                               referrerPolicy="no-referrer"
-                              className="h-11 w-11 rounded object-cover"
+                              className="h-11 w-11 rounded object-contain bg-white border border-black/6"
                             />
                             <span className="text-[10px] font-mono-num font-bold text-[#64676E]">
                               {idx + 1}

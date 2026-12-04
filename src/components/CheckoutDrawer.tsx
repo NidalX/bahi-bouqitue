@@ -400,7 +400,7 @@ export function CheckoutDrawer({
                           src={item.product.image}
                           alt={item.product.name}
                           referrerPolicy="no-referrer"
-                          className="h-14 w-14 sm:h-16 sm:w-16 rounded-lg object-cover bg-[#ECECE8] shrink-0"
+                          className="h-14 w-14 sm:h-16 sm:w-16 rounded-lg object-contain bg-white border border-black/6 shrink-0"
                         />
                         <div className="min-w-0 flex-1 space-y-1">
                           <p className="text-sm font-semibold text-[#141518] truncate">{item.product.name}</p>

@@ -1,5 +1,4 @@
-import { collection, doc, getDocs, query, setDoc, where } from 'firebase/firestore';
-import { OperationType, db, handleFirestoreError } from '../firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   DeliveryOffice,
   MunicipalityOverride,
@@ -8,6 +7,24 @@ import type {
   SocialChannel,
   WilayaData,
 } from '../types/store';
+
+interface FirestoreRestValue {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  nullValue?: null;
+  timestampValue?: string;
+  arrayValue?: { values?: FirestoreRestValue[] };
+  mapValue?: { fields?: Record<string, FirestoreRestValue> };
+}
+
+interface FirestoreRestRunQueryRow {
+  document?: {
+    name?: string;
+    fields?: Record<string, FirestoreRestValue>;
+  };
+}
 
 function sanitizeId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -28,22 +45,159 @@ function sortProductsNewestFirst(list: Product[]): Product[] {
   });
 }
 
+function decodeFirestoreValue(val: FirestoreRestValue | undefined): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val) return val.stringValue ?? '';
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('nullValue' in val) return null;
+  if ('timestampValue' in val) return val.timestampValue ?? '';
+  if ('arrayValue' in val) {
+    return (val.arrayValue?.values ?? []).map((item) => decodeFirestoreValue(item));
+  }
+  if ('mapValue' in val) {
+    return decodeFirestoreFields(val.mapValue?.fields);
+  }
+  return undefined;
+}
+
+function decodeFirestoreFields(
+  fields: Record<string, FirestoreRestValue> | undefined
+): Record<string, unknown> {
+  if (!fields) return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(fields)) {
+    const decoded = decodeFirestoreValue(val);
+    if (decoded !== undefined) {
+      out[key] = decoded;
+    }
+  }
+  return out;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(label)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function runFirestorePublicQuery<T>(
+  collectionId: string,
+  boolFilter?: { fieldPath: string; value: boolean }
+): Promise<T[]> {
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(
+    firebaseConfig.firestoreDatabaseId
+  )}/documents:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+
+  const structuredQuery: Record<string, unknown> = {
+    from: [{ collectionId }],
+  };
+  if (boolFilter) {
+    structuredQuery.where = {
+      fieldFilter: {
+        field: { fieldPath: boolFilter.fieldPath },
+        op: 'EQUAL',
+        value: { booleanValue: boolFilter.value },
+      },
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ structuredQuery }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Firestore REST HTTP ${res.status}`);
+    }
+    const rows = (await res.json()) as FirestoreRestRunQueryRow[];
+    if (!Array.isArray(rows)) return [];
+    const docs: T[] = [];
+    for (const row of rows) {
+      if (row?.document?.fields) {
+        docs.push(decodeFirestoreFields(row.document.fields) as T);
+      }
+    }
+    return docs;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function loadSdkClient() {
+  const [{ collection, doc, getDocs, query, setDoc, where }, { OperationType, db, handleFirestoreError }] =
+    await Promise.all([import('firebase/firestore'), import('../firebase')]);
+  return { collection, doc, getDocs, query, setDoc, where, OperationType, db, handleFirestoreError };
+}
+
 export async function fetchStorefrontCatalogFromFirestore(): Promise<{
   products: Product[];
   socials: SocialChannel[];
 }> {
-  try {
-    const [prodSnap, socSnap] = await Promise.all([
-      getDocs(query(collection(db, 'products'), where('published', '==', true))),
-      getDocs(query(collection(db, 'socials'), where('active', '==', true))),
-    ]);
-    return {
-      products: sortProductsNewestFirst(prodSnap.docs.map((d) => d.data() as Product)),
-      socials: socSnap.docs.map((d) => d.data() as SocialChannel),
-    };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'products');
+  const [prodRest, socRest] = await Promise.allSettled([
+    runFirestorePublicQuery<Product>('products', {
+      fieldPath: 'published',
+      value: true,
+    }),
+    runFirestorePublicQuery<SocialChannel>('socials', {
+      fieldPath: 'active',
+      value: true,
+    }),
+  ]);
+
+  let products: Product[];
+  if (prodRest.status === 'fulfilled') {
+    products = sortProductsNewestFirst(prodRest.value);
+  } else {
+    const { collection, getDocs, query, where, OperationType, db, handleFirestoreError } =
+      await loadSdkClient();
+    try {
+      const prodSnap = await withTimeout(
+        getDocs(query(collection(db, 'products'), where('published', '==', true))),
+        6000,
+        'products SDK timeout'
+      );
+      products = sortProductsNewestFirst(prodSnap.docs.map((d) => d.data() as Product));
+    } catch (sdkErr) {
+      throw handleFirestoreError(sdkErr ?? prodRest.reason, OperationType.LIST, 'products');
+    }
   }
+
+  let socials: SocialChannel[] = [];
+  if (socRest.status === 'fulfilled') {
+    socials = socRest.value;
+  } else {
+    try {
+      const { collection, getDocs, query, where, db } = await loadSdkClient();
+      const socSnap = await withTimeout(
+        getDocs(query(collection(db, 'socials'), where('active', '==', true))),
+        4000,
+        'socials SDK timeout'
+      );
+      socials = socSnap.docs.map((d) => d.data() as SocialChannel);
+    } catch {
+      socials = [];
+    }
+  }
+
+  return { products, socials };
 }
 
 export async function fetchDeliveryMetaFromFirestore(): Promise<{
@@ -51,22 +205,69 @@ export async function fetchDeliveryMetaFromFirestore(): Promise<{
   wilayas: WilayaData[];
   municipalityOverrides: MunicipalityOverride[];
 }> {
-  try {
-    const [offSnap, wilSnap, ovrSnap] = await Promise.all([
-      getDocs(query(collection(db, 'deliveryOffices'), where('active', '==', true))),
-      getDocs(collection(db, 'wilayas')),
-      getDocs(collection(db, 'municipalityOverrides')),
-    ]);
-    return {
-      offices: offSnap.docs.map((d) => d.data() as DeliveryOffice),
-      wilayas: wilSnap.docs
-        .map((d) => d.data() as WilayaData)
-        .sort((a, b) => a.code.localeCompare(b.code)),
-      municipalityOverrides: ovrSnap.docs.map((d) => d.data() as MunicipalityOverride),
-    };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'wilayas');
+  const [offRest, wilRest, ovrRest] = await Promise.allSettled([
+    runFirestorePublicQuery<DeliveryOffice>('deliveryOffices', {
+      fieldPath: 'active',
+      value: true,
+    }),
+    runFirestorePublicQuery<WilayaData>('wilayas'),
+    runFirestorePublicQuery<MunicipalityOverride>('municipalityOverrides'),
+  ]);
+
+  let offices: DeliveryOffice[];
+  if (offRest.status === 'fulfilled') {
+    offices = offRest.value;
+  } else {
+    try {
+      const { collection, getDocs, query, where, db } = await loadSdkClient();
+      const offSnap = await withTimeout(
+        getDocs(query(collection(db, 'deliveryOffices'), where('active', '==', true))),
+        5000,
+        'deliveryOffices SDK timeout'
+      );
+      offices = offSnap.docs.map((d) => d.data() as DeliveryOffice);
+    } catch {
+      offices = [];
+    }
   }
+
+  let wilayas: WilayaData[];
+  if (wilRest.status === 'fulfilled') {
+    wilayas = wilRest.value.sort((a, b) => a.code.localeCompare(b.code));
+  } else {
+    const { collection, getDocs, OperationType, db, handleFirestoreError } = await loadSdkClient();
+    try {
+      const wilSnap = await withTimeout(
+        getDocs(collection(db, 'wilayas')),
+        5500,
+        'wilayas SDK timeout'
+      );
+      wilayas = wilSnap.docs
+        .map((d) => d.data() as WilayaData)
+        .sort((a, b) => a.code.localeCompare(b.code));
+    } catch (sdkErr) {
+      throw handleFirestoreError(sdkErr ?? wilRest.reason, OperationType.LIST, 'wilayas');
+    }
+  }
+
+  let municipalityOverrides: MunicipalityOverride[];
+  if (ovrRest.status === 'fulfilled') {
+    municipalityOverrides = ovrRest.value;
+  } else {
+    try {
+      const { collection, getDocs, db } = await loadSdkClient();
+      const ovrSnap = await withTimeout(
+        getDocs(collection(db, 'municipalityOverrides')),
+        5000,
+        'municipalityOverrides SDK timeout'
+      );
+      municipalityOverrides = ovrSnap.docs.map((d) => d.data() as MunicipalityOverride);
+    } catch {
+      municipalityOverrides = [];
+    }
+  }
+
+  return { offices, wilayas, municipalityOverrides };
 }
 
 export async function createOrderInFirestore(order: Order): Promise<Order> {
@@ -92,10 +293,11 @@ export async function createOrderInFirestore(order: Order): Promise<Order> {
   };
 
   const path = `orders/${id}`;
+  const { doc, setDoc, OperationType, db, handleFirestoreError } = await loadSdkClient();
   try {
     await setDoc(doc(db, 'orders', id), payload);
     return payload;
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
+    throw handleFirestoreError(err, OperationType.CREATE, path);
   }
 }

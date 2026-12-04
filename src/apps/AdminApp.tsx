@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AdminDashboard } from '../components/AdminDashboard';
+import { FirebaseProvider } from '../context/FirebaseContext';
 import { buildInitialStoreData } from '../data/initialStore';
 import type {
   DeliveryOffice,
@@ -55,13 +56,15 @@ export function AdminApp({ onNavigateStore }: AdminAppProps) {
   }, []);
 
   return (
-    <AdminDashboard
-      products={fallbackData.products}
-      offices={fallbackData.offices}
-      wilayas={fallbackData.wilayas}
-      municipalityOverrides={fallbackData.municipalityOverrides}
-      socials={fallbackData.socials}
-      onClose={onNavigateStore}
-    />
+    <FirebaseProvider>
+      <AdminDashboard
+        products={fallbackData.products}
+        offices={fallbackData.offices}
+        wilayas={fallbackData.wilayas}
+        municipalityOverrides={fallbackData.municipalityOverrides}
+        socials={fallbackData.socials}
+        onClose={onNavigateStore}
+      />
+    </FirebaseProvider>
   );
 }

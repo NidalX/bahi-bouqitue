@@ -224,7 +224,7 @@ export function ProductCard({
         onPointerMove={canSwipe ? handlePointerMove : undefined}
         onPointerUp={canSwipe ? finishSwipe : undefined}
         onPointerCancel={canSwipe ? finishSwipe : undefined}
-        className={`relative aspect-[4/3] w-full bg-[#ECECE8] overflow-hidden select-none ${
+        className={`relative aspect-[3/4] w-full bg-[#F7F7F5] overflow-hidden select-none ${
           canSwipe ? 'touch-pan-y cursor-grab active:cursor-grabbing' : ''
         }`}
       >
@@ -240,7 +240,10 @@ export function ProductCard({
             }}
           >
             {displayedImages.map((imgUrl, idx) => (
-              <div key={`${imgUrl}-${idx}`} className="h-full w-full shrink-0">
+              <div
+                key={`${imgUrl}-${idx}`}
+                className="h-full w-full shrink-0 flex items-center justify-center"
+              >
                 {!failedImages[idx] ? (
                   <img
                     src={imgUrl}
@@ -253,7 +256,7 @@ export function ProductCard({
                     onError={() =>
                       setFailedImages((prev) => ({ ...prev, [idx]: true }))
                     }
-                    className={`h-full w-full object-cover ${
+                    className={`h-full w-full object-contain ${
                       !canSwipe ? 'transition-transform duration-300 group-hover:scale-[1.02]' : ''
                     }`}
                   />
@@ -301,8 +304,8 @@ export function ProductCard({
                   aria-label={`صورة ${idx + 1}`}
                   className={`pointer-events-auto h-1.5 rounded-full transition-all ${
                     idx === activeImageIdx
-                      ? 'w-5 bg-white shadow-sm'
-                      : 'w-1.5 bg-white/60 hover:bg-white/90'
+                      ? 'w-5 bg-[#141518] ring-1 ring-white/80 shadow-sm'
+                      : 'w-1.5 bg-[#141518]/30 ring-1 ring-white/70 hover:bg-[#141518]/60'
                   }`}
                 />
               ))}

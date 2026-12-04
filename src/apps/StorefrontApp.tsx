@@ -125,6 +125,10 @@ export function StorefrontApp() {
     return snap;
   });
 
+  const [catalogLoading, setCatalogLoading] = useState<boolean>(
+    () => firestoreSnap.products === undefined
+  );
+  const [catalogError, setCatalogError] = useState<boolean>(false);
   const [selectedSizeFilter, setSelectedSizeFilter] = useState<SizeKey | 'الكل'>('الكل');
   const [visibleProductCount, setVisibleProductCount] = useState(24);
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -148,6 +152,8 @@ export function StorefrontApp() {
 
   const deliverySectionRef = useRef<HTMLDivElement | null>(null);
   const deliveryFetchedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const hasCachedProductsRef = useRef(Boolean(firestoreSnap.products && firestoreSnap.products.length > 0));
 
   const ensureDeliveryMetaLoaded = useCallback(async () => {
     if (deliveryFetchedRef.current) return;
@@ -222,68 +228,92 @@ export function StorefrontApp() {
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
+  const loadCatalog = useCallback(async (isManualRetry = false) => {
+    if (isManualRetry) {
+      setCatalogError(false);
+      setCatalogLoading(true);
+    }
 
-    const loadExpressFallback = () => {
-      fetch('/api/store')
-        .then((res) => {
-          const ct = res.headers.get('content-type') || '';
-          return res.ok && ct.includes('application/json') ? res.json() : null;
-        })
-        .then((data: PublicStoreState | null) => {
-          if (active && data && Array.isArray(data.products)) {
-            setFallbackStore({
-              products: data.products,
-              offices: data.offices,
-              wilayas: data.wilayas,
-              municipalityOverrides: data.municipalityOverrides || [],
-              socials: data.socials,
-            });
-          }
-        })
-        .catch(() => {
-          // Fallback already initialized
-        });
-    };
+    try {
+      const catalog = await fetchStorefrontCatalogFromFirestore();
+      if (!mountedRef.current) return;
 
-    // Single lightweight read for products + socials (no permanent WebSocket listeners)
-    fetchStorefrontCatalogFromFirestore()
-      .then((catalog) => {
-        if (!active) return;
-        setFirestoreSnap((prev) => ({
-          ...prev,
-          products: catalog.products,
-          ...(catalog.socials.length > 0 ? { socials: catalog.socials } : {}),
-        }));
-        if (catalog.products.length > 0) {
-          try {
-            const serialized = JSON.stringify(catalog.products.slice(0, 60));
+      hasCachedProductsRef.current = catalog.products.length > 0;
+      setFirestoreSnap((prev) => ({
+        ...prev,
+        products: catalog.products,
+        ...(catalog.socials.length > 0 ? { socials: catalog.socials } : {}),
+      }));
+      setCatalogLoading(false);
+      setCatalogError(false);
+      void ensureDeliveryMetaLoaded();
+
+      if (catalog.products.length > 0) {
+        try {
+          for (const limit of [60, 24, 12, 6]) {
+            const serialized = JSON.stringify(catalog.products.slice(0, limit));
             if (serialized.length <= 2_500_000) {
               localStorage.setItem(PRODUCTS_CACHE_KEY, serialized);
+              break;
             }
-          } catch {
-            // Ignore quota errors
           }
-        } else {
-          try {
-            localStorage.removeItem(PRODUCTS_CACHE_KEY);
-          } catch {
-            // Ignore storage errors
-          }
+        } catch {
+          // Ignore quota errors
         }
-      })
-      .catch(() => {
-        loadExpressFallback();
-      });
+      } else {
+        try {
+          localStorage.removeItem(PRODUCTS_CACHE_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      return;
+    } catch {
+      // Fallback to Express JSON storage when running locally
+    }
 
-    return () => {
-      active = false;
-    };
-  }, []);
+    try {
+      const res = await fetch('/api/store');
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const data = (await res.json()) as PublicStoreState | null;
+        if (mountedRef.current && data && Array.isArray(data.products)) {
+          hasCachedProductsRef.current = data.products.length > 0;
+          setFallbackStore({
+            products: data.products,
+            offices: data.offices,
+            wilayas: data.wilayas,
+            municipalityOverrides: data.municipalityOverrides || [],
+            socials: data.socials,
+          });
+          setCatalogLoading(false);
+          setCatalogError(false);
+          return;
+        }
+      }
+    } catch {
+      // Fall through to error state
+    }
 
-  // Load 69-wilaya delivery tariffs only when shopper scrolls near the delivery section or opens checkout
+    if (mountedRef.current) {
+      setCatalogLoading(false);
+      if (!hasCachedProductsRef.current) {
+        setCatalogError(true);
+      }
+    }
+  }, [ensureDeliveryMetaLoaded]);
+
   useEffect(() => {
+    mountedRef.current = true;
+    void loadCatalog(false);
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [loadCatalog]);
+
+  // Load 69-wilaya delivery tariffs only after initial product catalog finishes or when shopper clicks delivery/cart
+  useEffect(() => {
+    if (catalogLoading) return;
     const el = deliverySectionRef.current;
     if (!el || typeof IntersectionObserver === 'undefined') return;
 
@@ -298,7 +328,7 @@ export function StorefrontApp() {
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [ensureDeliveryMetaLoaded]);
+  }, [catalogLoading, ensureDeliveryMetaLoaded]);
 
   const store: PublicStoreState = useMemo(() => {
     return {
@@ -645,14 +675,13 @@ export function StorefrontApp() {
               </div>
             </div>
 
-            <div className="lg:col-span-6 rounded-2xl overflow-hidden bg-[#ECECE8] min-h-[230px] sm:min-h-[320px] lg:min-h-[460px]">
+            <div className="lg:col-span-6 rounded-2xl overflow-hidden bg-white border border-black/8 flex items-center justify-center p-2 sm:p-4 min-h-[230px] sm:min-h-[320px] lg:min-h-[460px]">
               <img
-                src="/src/assets/images/hero_bahi_menswear_1796152829256.jpg"
-                alt="تشكيلة باهي بوتيك للأزياء الرجالية العصرية"
+                src="/assets/aistudio/943984674_1603644368186648_6452186680615709640_n_7ec1d1fd.jpg"
+                alt="باهي بوتيك — Bahi Boutique Couture & Menswear"
                 fetchPriority="high"
                 decoding="async"
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
+                className="h-full w-full object-contain"
               />
             </div>
           </div>
@@ -724,20 +753,64 @@ export function StorefrontApp() {
             </div>
           </div>
 
-          {filteredProducts.length === 0 ? (
+          {catalogLoading && filteredProducts.length === 0 ? (
+            <div className="space-y-4">
+              <p className="text-xs font-medium text-[#5C5E64]">جاري تحميل التشكيلة...</p>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-7">
+                {[0, 1, 2].map((idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-2xl bg-white border border-black/8 overflow-hidden animate-pulse"
+                  >
+                    <div className="aspect-[3/4] bg-[#EAEAE6]" />
+                    <div className="p-4 sm:p-5 space-y-3">
+                      <div className="h-4 w-2/3 rounded bg-[#EAEAE6]" />
+                      <div className="h-3 w-1/3 rounded bg-[#EAEAE6]" />
+                      <div className="h-9 w-full rounded-lg bg-[#EAEAE6]" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : catalogError && store.products.length === 0 ? (
             <div className="rounded-2xl bg-white border border-black/8 py-14 text-center space-y-3 px-4">
               <p className="text-base font-semibold text-[#141518]">
-                لا توجد قطع مطابقة للتصفية الحالية
+                تعذر تحميل المنتجات حالياً، يرجى التحقق من الاتصال
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  setSelectedSizeFilter('الكل');
-                }}
-                className="rounded-lg bg-[#141518] px-5 py-2 text-xs font-semibold text-white"
+                onClick={() => void loadCatalog(true)}
+                className="rounded-lg bg-[#141518] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#272930] transition-colors cursor-pointer"
               >
-                عرض جميع القطع
+                إعادة المحاولة
               </button>
+            </div>
+          ) : filteredProducts.length === 0 ? (
+            <div className="rounded-2xl bg-white border border-black/8 py-14 text-center space-y-3 px-4">
+              <p className="text-base font-semibold text-[#141518]">
+                {store.products.length > 0
+                  ? 'لا توجد قطع مطابقة للتصفية الحالية'
+                  : 'لا توجد قطع متاحة حالياً'}
+              </p>
+              {store.products.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSizeFilter('الكل');
+                  }}
+                  className="rounded-lg bg-[#141518] px-5 py-2 text-xs font-semibold text-white cursor-pointer"
+                >
+                  عرض جميع القطع
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void loadCatalog(true)}
+                  className="rounded-lg bg-[#141518] px-5 py-2 text-xs font-semibold text-white cursor-pointer"
+                >
+                  تحديث التشكيلة
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-8">
