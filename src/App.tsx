@@ -27,18 +27,37 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const existing = document.querySelector('meta[name="robots"]');
+    const existingRobots = document.querySelector('meta[name="robots"]');
+    const manifestLink = document.querySelector('link[rel="manifest"]');
+    const appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+
     if (adminView) {
-      if (existing) {
-        existing.setAttribute('content', 'noindex, nofollow');
+      document.title = 'إدارة باهي بوتيك | لوحة التحكم';
+      if (manifestLink) {
+        manifestLink.setAttribute('href', '/admin-manifest.webmanifest');
+      }
+      if (appleTitle) {
+        appleTitle.setAttribute('content', 'إدارة باهي');
+      }
+      if (existingRobots) {
+        existingRobots.setAttribute('content', 'noindex, nofollow');
       } else {
         const meta = document.createElement('meta');
         meta.name = 'robots';
         meta.content = 'noindex, nofollow';
         document.head.appendChild(meta);
       }
-    } else if (existing) {
-      existing.remove();
+    } else {
+      document.title = 'باهي بوتيك | Bahi Boutique — أزياء رجالية عصرية';
+      if (manifestLink) {
+        manifestLink.setAttribute('href', '/manifest.webmanifest');
+      }
+      if (appleTitle) {
+        appleTitle.setAttribute('content', 'باهي بوتيك');
+      }
+      if (existingRobots) {
+        existingRobots.remove();
+      }
     }
   }, [adminView]);
 
