@@ -4,10 +4,9 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  void navigator.serviceWorker
-    .getRegistrations()
-    .then((regs) => Promise.all(regs.map((r) => r.unregister())))
-    .catch(() => {});
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+  });
 }
 
 const storefrontUrl = String(import.meta.env.VITE_STOREFRONT_URL || '').trim();
