@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { randomBytes } from 'node:crypto';
 import express from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
@@ -125,7 +126,9 @@ function writeStoreFile(store: StoreData): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  fs.writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), 'utf-8');
+  const tmpFile = `${STORE_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf-8');
+  fs.renameSync(tmpFile, STORE_FILE);
 }
 
 function publicStorePayload(store: StoreData) {
@@ -455,7 +458,7 @@ async function startServer() {
         ...(cleanColor ? { color: cleanColor } : {}),
         quantity: qty,
         unitPrice: prod.price,
-        image: prod.image,
+        image: prod.image.length <= 2048 ? prod.image : '',
       });
     }
 
@@ -475,11 +478,13 @@ async function startServer() {
       return;
     }
 
-    const orderNum = `BB-${1001 + store.orders.length}`;
+    const now = Date.now();
+    const randHex = randomBytes(4).toString('hex').toUpperCase();
+    const orderNum = `BB-${String(now).slice(-5)}-${randHex}`;
     const order: Order = {
-      id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: `ord-${now}-${randHex.toLowerCase()}`,
       orderNumber: orderNum,
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(now).toISOString(),
       customerName,
       customerPhone,
       wilayaCode: wilaya.code,

@@ -67,6 +67,15 @@ export function ProductCard({
     setFailedImages({});
     setDragOffsetPx(0);
     setIsDragging(false);
+    const nextColor =
+      availableColors.length === 0
+        ? ''
+        : availableColors.find((c) => getProductColorTotalStock(product, c) > 0) ||
+          availableColors[0];
+    setSelectedColor(nextColor);
+    setSelectedSize(getFirstAvailableSize(product, nextColor || undefined));
+    setQuantity(1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [product.id]);
 
   useEffect(() => {

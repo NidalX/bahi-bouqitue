@@ -13,7 +13,7 @@ import {
 import { CartChoiceModal } from '../components/CartChoiceModal';
 import { DeliveryEstimatorSection } from '../components/DeliveryEstimatorSection';
 import { ProductCard } from '../components/ProductCard';
-import { buildInitialStoreData } from '../data/initialStore';
+import { DEFAULT_DELIVERY_OFFICES, DEFAULT_SOCIALS } from '../data/storeDefaults';
 import {
   createOrderInFirestore,
   fetchDeliveryMetaFromFirestore,
@@ -70,15 +70,30 @@ function renderSocialIcon(platform: SocialPlatform) {
   }
 }
 
+function generateOrderIdentifiers(): { id: string; orderNumber: string } {
+  const now = Date.now();
+  let randHex = '';
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const buf = new Uint8Array(4);
+    crypto.getRandomValues(buf);
+    randHex = Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  } else {
+    randHex = Math.random().toString(36).slice(2, 10).padEnd(8, '0').toUpperCase();
+  }
+  return {
+    id: `ord-${now}-${randHex.toLowerCase()}`,
+    orderNumber: `BB-${String(now).slice(-5)}-${randHex}`,
+  };
+}
+
 export function StorefrontApp() {
-  const initial = useMemo(() => buildInitialStoreData(), []);
-  const [fallbackStore, setFallbackStore] = useState<PublicStoreState>({
-    products: initial.products,
-    offices: initial.offices,
-    wilayas: initial.wilayas,
-    municipalityOverrides: initial.municipalityOverrides,
-    socials: initial.socials,
-  });
+  const [fallbackStore, setFallbackStore] = useState<PublicStoreState>(() => ({
+    products: [],
+    offices: DEFAULT_DELIVERY_OFFICES,
+    wilayas: [],
+    municipalityOverrides: [],
+    socials: DEFAULT_SOCIALS,
+  }));
 
   const [firestoreSnap, setFirestoreSnap] = useState<Partial<PublicStoreState>>(() => {
     const snap: Partial<PublicStoreState> = {};
@@ -176,15 +191,32 @@ export function StorefrontApp() {
           wilayas: meta.wilayas,
           municipalityOverrides: meta.municipalityOverrides,
         }));
-        try {
-          localStorage.setItem(
-            DELIVERY_CACHE_KEY,
-            JSON.stringify({ ...meta, cachedAt: Date.now() })
-          );
-        } catch {
-          // Ignore quota errors
+        if (meta.wilayas.length > 0) {
+          try {
+            localStorage.setItem(
+              DELIVERY_CACHE_KEY,
+              JSON.stringify({ ...meta, cachedAt: Date.now() })
+            );
+          } catch {
+            // Ignore quota errors
+          }
+          return;
         }
       }
+    } catch {
+      // Fall through to dynamic fallback
+    }
+
+    try {
+      const { buildInitialWilayas, DEFAULT_DELIVERY_OFFICES: FALLBACK_OFFICES } = await import(
+        '../data/algeriaWilayas'
+      );
+      const localWilayas = buildInitialWilayas();
+      setFallbackStore((prev) => ({
+        ...prev,
+        offices: prev.offices.length > 0 ? prev.offices : FALLBACK_OFFICES,
+        wilayas: prev.wilayas.length > 0 ? prev.wilayas : localWilayas,
+      }));
     } catch {
       deliveryFetchedRef.current = false;
     }
@@ -449,12 +481,11 @@ export function StorefrontApp() {
       );
     }
 
-    const now = Date.now();
-    const randSuffix = Math.random().toString(36).slice(2, 6);
+    const { id: orderId, orderNumber } = generateOrderIdentifiers();
     const orderObj: Order = {
-      id: `ord-${now}-${randSuffix}`,
-      orderNumber: `BB-${String(now).slice(-5)}-${randSuffix.slice(0, 2).toUpperCase()}`,
-      createdAt: new Date(now).toISOString(),
+      id: orderId,
+      orderNumber,
+      createdAt: new Date().toISOString(),
       customerName: payload.customerName,
       customerPhone: payload.customerPhone,
       wilayaCode: wilaya.code,
@@ -471,12 +502,14 @@ export function StorefrontApp() {
       status: 'new',
     };
 
+    let firestoreError: unknown = null;
     try {
       const savedOrder = await createOrderInFirestore(orderObj);
       setCart([]);
       return savedOrder;
-    } catch {
-      // Fallback to Express JSON storage only if Firestore has not been initialized yet
+    } catch (err) {
+      firestoreError = err;
+      // Fallback to Express JSON storage only when /api/orders JSON endpoint is mounted
     }
 
     const res = await fetch('/api/orders', {
@@ -487,6 +520,15 @@ export function StorefrontApp() {
         items: cart,
       }),
     });
+
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) {
+      throw new Error(
+        firestoreError instanceof Error && firestoreError.message
+          ? 'تعذر حفظ الطلب في قاعدة البيانات، يرجى التحقق من اتصال الإنترنت والمحاولة مجدداً'
+          : 'تعذر تسجيل الطلب حالياً، يرجى المحاولة مرة أخرى'
+      );
+    }
 
     const data = (await res.json()) as {
       order?: Order;
@@ -531,6 +573,7 @@ export function StorefrontApp() {
             </a>
             <a
               href="#delivery"
+              onClick={() => void ensureDeliveryMetaLoaded()}
               className="hover:text-[#141518] transition-colors whitespace-nowrap shrink-0"
             >
               أسعار التوصيل
@@ -546,6 +589,7 @@ export function StorefrontApp() {
           <div className="flex items-center gap-2 shrink-0">
             <a
               href="#delivery"
+              onClick={() => void ensureDeliveryMetaLoaded()}
               className="md:hidden rounded-lg border border-black/12 bg-white px-2.5 py-2 text-[11px] font-semibold text-[#141518] whitespace-nowrap"
             >
               التوصيل

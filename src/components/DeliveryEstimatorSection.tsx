@@ -31,6 +31,16 @@ export function DeliveryEstimatorSection({
     [wilayas, selectedWilayaCode]
   );
 
+  useEffect(() => {
+    if (!currentWilaya) return;
+    if (
+      currentWilaya.municipalities.length > 0 &&
+      !currentWilaya.municipalities.includes(selectedMunicipality)
+    ) {
+      setSelectedMunicipality(currentWilaya.municipalities[0]);
+    }
+  }, [currentWilaya, selectedMunicipality]);
+
   const handleWilayaChange = (code: string) => {
     setSelectedWilayaCode(code);
     const nextW = wilayas.find((w) => w.code === code);
@@ -108,25 +118,31 @@ export function DeliveryEstimatorSection({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <label className="block space-y-1.5">
-            <span className="text-xs font-semibold text-[#3C3E44]">الولاية ({wilayas.length} ولاية)</span>
+            <span className="text-xs font-semibold text-[#3C3E44]">
+              الولاية ({wilayas.length || 69} ولاية)
+            </span>
             <select
               value={currentWilaya?.code || ''}
               onChange={(e) => handleWilayaChange(e.target.value)}
               className="w-full h-11 rounded-lg border border-black/14 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none"
             >
-              {wilayas.map((w) => {
-                const avail = getWilayaDeliveryAvailability(w, effectiveOfficeId);
-                let suffix = '';
-                if (!avail.anyAvailable) suffix = ' — لا يوجد توصيل';
-                else if (!avail.deskAvailable) suffix = ' — منزل فقط';
-                else if (!avail.homeAvailable) suffix = ' — مكتب فقط';
-                return (
-                  <option key={w.code} value={w.code}>
-                    {w.code} — {w.nameAr}
-                    {suffix}
-                  </option>
-                );
-              })}
+              {wilayas.length === 0 ? (
+                <option value="">جاري تحميل قائمة 69 ولاية...</option>
+              ) : (
+                wilayas.map((w) => {
+                  const avail = getWilayaDeliveryAvailability(w, effectiveOfficeId);
+                  let suffix = '';
+                  if (!avail.anyAvailable) suffix = ' — لا يوجد توصيل';
+                  else if (!avail.deskAvailable) suffix = ' — منزل فقط';
+                  else if (!avail.homeAvailable) suffix = ' — مكتب فقط';
+                  return (
+                    <option key={w.code} value={w.code}>
+                      {w.code} — {w.nameAr}
+                      {suffix}
+                    </option>
+                  );
+                })
+              )}
             </select>
           </label>
 
@@ -135,11 +151,11 @@ export function DeliveryEstimatorSection({
             <select
               value={selectedMunicipality}
               onChange={(e) => setSelectedMunicipality(e.target.value)}
-              disabled={!anyAvailable}
+              disabled={!anyAvailable || wilayas.length === 0}
               className="w-full h-11 rounded-lg border border-black/14 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none disabled:opacity-50"
             >
-              {(currentWilaya?.municipalities || []).map((m) => (
-                <option key={m} value={m}>
+              {(currentWilaya?.municipalities || []).map((m, idx) => (
+                <option key={`${m}-${idx}`} value={m}>
                   {m}
                 </option>
               ))}

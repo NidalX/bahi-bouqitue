@@ -520,6 +520,7 @@ function buildDefaultOfficeRates(region: WilayaRegion, code: string): Record<str
 export function buildInitialWilayas(): WilayaData[] {
   return RAW_WILAYAS.map((w) => ({
     ...w,
+    municipalities: Array.from(new Set(w.municipalities)),
     rates: buildDefaultOfficeRates(w.region, w.code),
   }));
 }

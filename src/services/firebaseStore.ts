@@ -689,45 +689,76 @@ export async function saveDeliveryConfigToFirestore(params: {
 }): Promise<void> {
   const { offices, wilayas, municipalityOverrides, existingOverrideIds } = params;
   try {
-    const batch1 = writeBatch(db);
+    type BatchOp =
+      | { type: 'set'; col: string; id: string; data: Record<string, unknown> }
+      | { type: 'delete'; col: string; id: string };
+    const ops: BatchOp[] = [];
+
     for (const off of offices) {
       const id = sanitizeId(off.id);
-      batch1.set(doc(db, 'deliveryOffices', id), {
+      ops.push({
+        type: 'set',
+        col: 'deliveryOffices',
         id,
-        name: String(off.name).slice(0, 120),
-        active: Boolean(off.active),
-        note: String(off.note || '').slice(0, 300),
+        data: {
+          id,
+          name: String(off.name).slice(0, 120),
+          active: Boolean(off.active),
+          note: String(off.note || '').slice(0, 300),
+        },
       });
     }
     for (const w of wilayas) {
-      batch1.set(doc(db, 'wilayas', w.code), {
-        code: w.code,
-        nameAr: String(w.nameAr).slice(0, 80),
-        nameFr: String(w.nameFr).slice(0, 80),
-        region: w.region,
-        municipalities: w.municipalities.slice(0, 120),
-        rates: w.rates,
+      ops.push({
+        type: 'set',
+        col: 'wilayas',
+        id: w.code,
+        data: {
+          code: w.code,
+          nameAr: String(w.nameAr).slice(0, 80),
+          nameFr: String(w.nameFr).slice(0, 80),
+          region: w.region,
+          municipalities: w.municipalities.slice(0, 120),
+          rates: w.rates,
+        },
       });
     }
 
     const nextIds = new Set(municipalityOverrides.map((o) => sanitizeId(o.id)));
     for (const oldId of existingOverrideIds) {
       if (!nextIds.has(oldId)) {
-        batch1.delete(doc(db, 'municipalityOverrides', oldId));
+        ops.push({ type: 'delete', col: 'municipalityOverrides', id: oldId });
       }
     }
     for (const ov of municipalityOverrides) {
       const id = sanitizeId(ov.id);
-      batch1.set(doc(db, 'municipalityOverrides', id), {
+      ops.push({
+        type: 'set',
+        col: 'municipalityOverrides',
         id,
-        wilayaCode: ov.wilayaCode,
-        municipalityName: String(ov.municipalityName).slice(0, 100),
-        officeId: sanitizeId(ov.officeId),
-        homePrice: Math.max(0, Math.round(ov.homePrice)),
-        deskPrice: Math.max(0, Math.round(ov.deskPrice)),
+        data: {
+          id,
+          wilayaCode: ov.wilayaCode,
+          municipalityName: String(ov.municipalityName).slice(0, 100),
+          officeId: sanitizeId(ov.officeId),
+          homePrice: Math.max(0, Math.round(ov.homePrice)),
+          deskPrice: Math.max(0, Math.round(ov.deskPrice)),
+        },
       });
     }
-    await batch1.commit();
+
+    const CHUNK = 400;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const op of ops.slice(i, i + CHUNK)) {
+        if (op.type === 'delete') {
+          batch.delete(doc(db, op.col, op.id));
+        } else {
+          batch.set(doc(db, op.col, op.id), op.data);
+        }
+      }
+      await batch.commit();
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'wilayas');
   }

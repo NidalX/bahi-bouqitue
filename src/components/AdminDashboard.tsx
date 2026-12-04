@@ -63,7 +63,6 @@ import {
   formatDzd,
   getTotalProductStock,
 } from '../utils/delivery';
-import { exportOrdersToPdf } from '../utils/ordersPdf';
 
 interface AdminDashboardProps {
   products: Product[];
@@ -513,6 +512,7 @@ export function AdminDashboard({
     setExportingPdf(true);
     setErrorBanner('');
     try {
+      const { exportOrdersToPdf } = await import('../utils/ordersPdf');
       const filename = await exportOrdersToPdf(orders);
       const ids = orders.map((o) => o.id);
       await deleteOrdersFromFirestore(ids);
@@ -1385,6 +1385,10 @@ export function AdminDashboard({
           Authorization: `Bearer ${token}`,
         },
       });
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('application/json')) {
+        throw new Error('أداة استيراد store.json تعمل من خادم التطبيق المحلي فقط؛ أما قاعدة Firestore فتُدار مباشرة من هنا.');
+      }
       const payload = (await res.json()) as {
         backupCreated?: boolean;
         source?: StoreData;

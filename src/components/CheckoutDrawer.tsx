@@ -514,19 +514,23 @@ export function CheckoutDrawer({
                       onChange={(e) => handleWilayaSelect(e.target.value)}
                       className="w-full h-11 rounded-lg border border-black/15 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none"
                     >
-                      {filteredWilayas.map((w) => {
-                        const avail = getWilayaDeliveryAvailability(w, effectiveOfficeId);
-                        let suffix = '';
-                        if (!avail.anyAvailable) suffix = ' — لا يوجد توصيل';
-                        else if (!avail.deskAvailable) suffix = ' — منزل فقط';
-                        else if (!avail.homeAvailable) suffix = ' — مكتب فقط';
-                        return (
-                          <option key={w.code} value={w.code}>
-                            {w.code} — {w.nameAr} ({w.nameFr})
-                            {suffix}
-                          </option>
-                        );
-                      })}
+                      {wilayas.length === 0 ? (
+                        <option value="">جاري تحميل الولايات...</option>
+                      ) : (
+                        filteredWilayas.map((w) => {
+                          const avail = getWilayaDeliveryAvailability(w, effectiveOfficeId);
+                          let suffix = '';
+                          if (!avail.anyAvailable) suffix = ' — لا يوجد توصيل';
+                          else if (!avail.deskAvailable) suffix = ' — منزل فقط';
+                          else if (!avail.homeAvailable) suffix = ' — مكتب فقط';
+                          return (
+                            <option key={w.code} value={w.code}>
+                              {w.code} — {w.nameAr} ({w.nameFr})
+                              {suffix}
+                            </option>
+                          );
+                        })
+                      )}
                     </select>
                   </div>
 
@@ -538,8 +542,8 @@ export function CheckoutDrawer({
                         onChange={(e) => setMunicipalitySelect(e.target.value)}
                         className="w-full h-11 rounded-lg border border-black/15 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none"
                       >
-                        {(selectedWilaya?.municipalities || []).map((m) => (
-                          <option key={m} value={m}>
+                        {(selectedWilaya?.municipalities || []).map((m, idx) => (
+                          <option key={`${m}-${idx}`} value={m}>
                             {m}
                           </option>
                         ))}
