@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>باهي بوتيك | Bahi Boutique — أزياء رجالية عصرية</title>
+    <meta
+      name="description"
+      content="متجر باهي بوتيك للألبسة الرجالية العصرية في الجزائر — مقاسات من S إلى XXL وتوصيل إلى 69 ولاية وجميع البلديات."
+    />
+    <meta property="og:title" content="باهي بوتيك | Bahi Boutique — أزياء رجالية عصرية" />
+    <meta
+      property="og:description"
+      content="متجر باهي بوتيك للألبسة الرجالية العصرية في الجزائر — مقاسات من S إلى XXL وتوصيل إلى 69 ولاية وجميع البلديات."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="ar_DZ" />
+    <meta property="og:site_name" content="باهي بوتيك | Bahi Boutique" />
+    <meta name="theme-color" content="#141518" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="باهي بوتيك" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        var path = (window.location.pathname || '').toLowerCase();
+        var hash = (window.location.hash || '').toLowerCase();
+        if (path.indexOf('/admin') === 0 || hash === '#admin') {
+          document.title = 'إدارة باهي بوتيك | لوحة التحكم';
+          var appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+          if (appleTitle) appleTitle.setAttribute('content', 'إدارة باهي');
+          var rewriteManifest = function (node) {
+            if (node && node.tagName === 'LINK' && node.getAttribute('rel') === 'manifest') {
+              node.setAttribute('href', '/admin-manifest.webmanifest');
+            }
+          };
+          var existing = document.querySelector('link[rel="manifest"]');
+          if (existing) rewriteManifest(existing);
+          if (typeof MutationObserver !== 'undefined') {
+            var obs = new MutationObserver(function (mutations) {
+              for (var i = 0; i < mutations.length; i++) {
+                var added = mutations[i].addedNodes;
+                for (var j = 0; j < added.length; j++) {
+                  rewriteManifest(added[j]);
+                }
+              }
+            });
+            obs.observe(document.head, { childList: true });
+            window.addEventListener('DOMContentLoaded', function () {
+              obs.disconnect();
+              var m = document.querySelector('link[rel="manifest"]');
+              if (m) rewriteManifest(m);
+            }, { once: true });
+          }
+        }
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&family=Outfit:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "ClothingStore",
+        "name": "باهي بوتيك | Bahi Boutique",
+        "description": "متجر باهي بوتيك للألبسة الرجالية العصرية في الجزائر — مقاسات من S إلى XXL وتوصيل إلى 69 ولاية وجميع البلديات."
+      }
+    </script>
+  </head>
+  <body class="bg-[#F6F6F4] text-[#141518] antialiased selection:bg-[#B48A5A]/20 selection:text-[#141518]">
+    <noscript>
+      <div style="padding: 2rem; text-align: center; font-family: sans-serif;">
+        يرجى تفعيل JavaScript لتصفح متجر باهي بوتيك وإتمام الطلبات.
+      </div>
+    </noscript>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

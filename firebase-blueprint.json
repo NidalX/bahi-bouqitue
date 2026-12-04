@@ -1,0 +1,185 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Men's clothing item sold in Bahi Boutique with S-XL stock and Firebase Storage image URL.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "category": { "type": "string", "maxLength": 100 },
+        "price": { "type": "number" },
+        "description": { "type": "string", "maxLength": 1000 },
+        "image": { "type": "string", "maxLength": 400000 },
+        "galleryImages": { "type": "array" },
+        "colors": { "type": "array" },
+        "colorStocks": { "type": "object" },
+        "stock": { "type": "object" },
+        "published": { "type": "boolean" },
+        "featured": { "type": "boolean" }
+      },
+      "required": ["id", "name", "price", "description", "image", "stock", "published"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer cash-on-delivery order with Algerian wilaya, municipality, delivery office, and line items.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerPhone": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^0[567][0-9]{8}$" },
+        "wilayaCode": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "wilayaName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "municipality": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "officeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "officeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "deliveryType": { "type": "string", "enum": ["home", "desk"] },
+        "addressNote": { "type": "string", "maxLength": 500 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "total": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["new", "confirmed", "shipping", "delivered", "rejected", "cancelled"]
+        },
+        "ecotrackTracking": { "type": "string", "maxLength": 64 },
+        "ecotrackSyncedAt": { "type": "string", "maxLength": 64 },
+        "ecotrackStatus": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id",
+        "orderNumber",
+        "createdAt",
+        "customerName",
+        "customerPhone",
+        "wilayaCode",
+        "wilayaName",
+        "municipality",
+        "officeId",
+        "officeName",
+        "deliveryType",
+        "addressNote",
+        "items",
+        "subtotal",
+        "deliveryFee",
+        "total",
+        "status"
+      ]
+    },
+    "DeliveryOffice": {
+      "title": "DeliveryOffice",
+      "description": "Delivery carrier office configuration (e.g. World Express).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 300 }
+      },
+      "required": ["id", "name", "active", "note"]
+    },
+    "Wilaya": {
+      "title": "Wilaya",
+      "description": "Algerian wilaya (01-69) with municipalities list and per-office home/desk delivery prices.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 4, "pattern": "^[0-9]+$" },
+        "nameAr": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "nameFr": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "region": { "type": "string", "enum": ["north", "highlands", "south", "far_south"] },
+        "municipalities": { "type": "array" },
+        "rates": { "type": "object" }
+      },
+      "required": ["code", "nameAr", "nameFr", "region", "municipalities", "rates"]
+    },
+    "MunicipalityOverride": {
+      "title": "MunicipalityOverride",
+      "description": "Custom delivery price override for a specific municipality and delivery office.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "wilayaCode": { "type": "string", "maxLength": 4 },
+        "municipalityName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "officeId": { "type": "string", "maxLength": 64 },
+        "homePrice": { "type": "number" },
+        "deskPrice": { "type": "number" }
+      },
+      "required": ["id", "wilayaCode", "municipalityName", "officeId", "homePrice", "deskPrice"]
+    },
+    "SocialChannel": {
+      "title": "SocialChannel",
+      "description": "Store social media and contact channel displayed in footer.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "platform": { "type": "string", "maxLength": 32 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "value": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "url": { "type": "string", "maxLength": 500 },
+        "active": { "type": "boolean" }
+      },
+      "required": ["id", "platform", "label", "value", "url", "active"]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Store metadata and migration status.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string", "maxLength": 120 },
+        "migrationCompleted": { "type": "boolean" },
+        "migratedAt": { "type": "string", "maxLength": 64 },
+        "migrationCounts": { "type": "object" },
+        "ecotrackConfig": { "type": "object" }
+      },
+      "required": ["storeName", "migrationCompleted"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized administrator registry record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 180 },
+        "role": { "type": "string", "enum": ["admin"] }
+      },
+      "required": ["uid", "email", "role"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Published and admin-managed men's clothing catalog."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders containing PII, readable and updatable only by admins."
+    },
+    "/deliveryOffices/{officeId}": {
+      "schema": { "$ref": "#/entities/DeliveryOffice" },
+      "description": "Active and archived delivery carriers."
+    },
+    "/wilayas/{wilayaCode}": {
+      "schema": { "$ref": "#/entities/Wilaya" },
+      "description": "69 Algerian wilayas with municipalities and base delivery rates."
+    },
+    "/municipalityOverrides/{overrideId}": {
+      "schema": { "$ref": "#/entities/MunicipalityOverride" },
+      "description": "Custom municipality-level delivery pricing overrides."
+    },
+    "/socials/{socialId}": {
+      "schema": { "$ref": "#/entities/SocialChannel" },
+      "description": "Social media links and contact phone/WhatsApp settings."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Store-wide configuration and migration state."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized administrator accounts."
+    }
+  }
+}

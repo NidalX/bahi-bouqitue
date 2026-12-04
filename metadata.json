@@ -1,0 +1,8 @@
+{
+  "name": "Bahi Boutique | باهي بوتيك",
+  "description": "متجر باهي بوتيك للألبسة الرجالية العصرية في الجزائر — مقاسات من S إلى XL وتوصيل إلى 69 ولاية وجميع البلديات.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

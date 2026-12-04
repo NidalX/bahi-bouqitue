@@ -1,0 +1,285 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerEmail() {
+      return isVerifiedUser() &&
+        request.auth.token.email in ['mohnidal05@gmail.com', 'bahiisd798@gmail.com'];
+    }
+
+    function isAdmin() {
+      return isOwnerEmail() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidStockMap(stock) {
+      return stock is map &&
+        stock.keys().hasAll(['S', 'M', 'L', 'XL']) &&
+        stock.keys().hasOnly(['S', 'M', 'L', 'XL', 'XXL']) &&
+        stock.S is number && stock.S >= 0 && stock.S <= 100000 &&
+        stock.M is number && stock.M >= 0 && stock.M <= 100000 &&
+        stock.L is number && stock.L >= 0 && stock.L <= 100000 &&
+        stock.XL is number && stock.XL >= 0 && stock.XL <= 100000 &&
+        (!('XXL' in stock) || (stock.XXL is number && stock.XXL >= 0 && stock.XXL <= 100000));
+    }
+
+    function isValidProduct(data) {
+      return data is map &&
+        data.keys().hasAll(['id', 'name', 'category', 'price', 'description', 'image', 'stock', 'published']) &&
+        data.keys().hasOnly(['id', 'name', 'category', 'price', 'description', 'image', 'galleryImages', 'colors', 'colorStocks', 'stock', 'published', 'featured', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 180 &&
+        data.category is string && data.category.size() <= 100 &&
+        data.price is number && data.price >= 0 && data.price <= 10000000 &&
+        data.description is string && data.description.size() <= 1000 &&
+        data.image is string && data.image.size() <= 400000 &&
+        isValidStockMap(data.stock) &&
+        data.published is bool &&
+        (!('featured' in data) || data.featured is bool) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+        (!('colors' in data) || (
+          data.colors is list &&
+          data.colors.size() <= 20 &&
+          (data.colors.size() == 0 || (data.colors[0] is string && data.colors[0].size() >= 1 && data.colors[0].size() <= 40))
+        )) &&
+        (!('colorStocks' in data) || (
+          data.colorStocks is map &&
+          data.colorStocks.size() <= 20
+        )) &&
+        (!('galleryImages' in data) || (
+          data.galleryImages is list &&
+          data.galleryImages.size() <= 10 &&
+          (data.galleryImages.size() == 0 || (data.galleryImages[0] is string && data.galleryImages[0].size() <= 400000))
+        ));
+    }
+
+    function isValidOrderBase(data) {
+      return data is map &&
+        data.keys().hasAll([
+          'id', 'orderNumber', 'createdAt', 'customerName', 'customerPhone',
+          'wilayaCode', 'wilayaName', 'municipality', 'officeId', 'officeName',
+          'deliveryType', 'addressNote', 'items', 'subtotal', 'deliveryFee', 'total', 'status'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'orderNumber', 'createdAt', 'updatedAt', 'customerName', 'customerPhone',
+          'wilayaCode', 'wilayaName', 'municipality', 'officeId', 'officeName',
+          'deliveryType', 'addressNote', 'items', 'subtotal', 'deliveryFee', 'total', 'status',
+          'ecotrackTracking', 'ecotrackSyncedAt', 'ecotrackStatus'
+        ]) &&
+        isValidId(data.id) &&
+        data.orderNumber is string && data.orderNumber.size() >= 2 && data.orderNumber.size() <= 32 &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+        (!('ecotrackTracking' in data) || (data.ecotrackTracking is string && data.ecotrackTracking.size() <= 64)) &&
+        (!('ecotrackSyncedAt' in data) || (data.ecotrackSyncedAt is string && data.ecotrackSyncedAt.size() <= 64)) &&
+        (!('ecotrackStatus' in data) || (data.ecotrackStatus is string && data.ecotrackStatus.size() <= 64)) &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+        data.customerPhone is string && data.customerPhone.size() >= 8 && data.customerPhone.size() <= 32 &&
+        data.wilayaCode is string && data.wilayaCode.size() >= 1 && data.wilayaCode.size() <= 4 &&
+        data.wilayaName is string && data.wilayaName.size() >= 1 && data.wilayaName.size() <= 80 &&
+        data.municipality is string && data.municipality.size() >= 1 && data.municipality.size() <= 100 &&
+        data.officeId is string && data.officeId.size() >= 1 && data.officeId.size() <= 64 &&
+        data.officeName is string && data.officeName.size() >= 1 && data.officeName.size() <= 120 &&
+        data.deliveryType in ['home', 'desk'] &&
+        data.addressNote is string && data.addressNote.size() <= 500 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 20 && data.items[0] is map &&
+        data.subtotal is number && data.subtotal >= 0 &&
+        data.deliveryFee is number && data.deliveryFee >= 0 &&
+        data.total is number && data.total >= 0 &&
+        data.status in ['new', 'confirmed', 'shipping', 'delivered', 'rejected', 'cancelled'];
+    }
+
+    function isValidOrderCreate(data) {
+      return isValidOrderBase(data) &&
+        data.status == 'new' &&
+        data.customerPhone.size() == 10 &&
+        data.customerPhone.matches('^0[567][0-9]{8}$') &&
+        data.total == data.subtotal + data.deliveryFee;
+    }
+
+    function isValidDeliveryOffice(data) {
+      return data is map &&
+        data.keys().hasAll(['id', 'name', 'active', 'note']) &&
+        data.keys().hasOnly(['id', 'name', 'active', 'note']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.active is bool &&
+        data.note is string && data.note.size() <= 300;
+    }
+
+    function isValidWilaya(data) {
+      return data is map &&
+        data.keys().hasAll(['code', 'nameAr', 'nameFr', 'region', 'municipalities', 'rates']) &&
+        data.keys().hasOnly(['code', 'nameAr', 'nameFr', 'region', 'municipalities', 'rates']) &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 4 &&
+        data.nameAr is string && data.nameAr.size() >= 1 && data.nameAr.size() <= 80 &&
+        data.nameFr is string && data.nameFr.size() >= 1 && data.nameFr.size() <= 80 &&
+        data.region in ['north', 'highlands', 'south', 'far_south'] &&
+        data.municipalities is list && data.municipalities.size() <= 120 &&
+        (data.municipalities.size() == 0 || data.municipalities[0] is string) &&
+        data.rates is map;
+    }
+
+    function isValidMunicipalityOverride(data) {
+      return data is map &&
+        data.keys().hasAll(['id', 'wilayaCode', 'municipalityName', 'officeId', 'homePrice', 'deskPrice']) &&
+        data.keys().hasOnly(['id', 'wilayaCode', 'municipalityName', 'officeId', 'homePrice', 'deskPrice']) &&
+        isValidId(data.id) &&
+        data.wilayaCode is string && data.wilayaCode.size() >= 1 && data.wilayaCode.size() <= 4 &&
+        data.municipalityName is string && data.municipalityName.size() >= 1 && data.municipalityName.size() <= 100 &&
+        data.officeId is string && data.officeId.size() >= 1 && data.officeId.size() <= 64 &&
+        data.homePrice is number && data.homePrice >= 0 &&
+        data.deskPrice is number && data.deskPrice >= 0;
+    }
+
+    function isValidSocialChannel(data) {
+      return data is map &&
+        data.keys().hasAll(['id', 'platform', 'label', 'value', 'url', 'active']) &&
+        data.keys().hasOnly(['id', 'platform', 'label', 'value', 'url', 'active']) &&
+        isValidId(data.id) &&
+        data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 32 &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 80 &&
+        data.value is string && data.value.size() >= 1 && data.value.size() <= 200 &&
+        data.url is string && data.url.size() <= 500 &&
+        data.active is bool;
+    }
+
+    function isValidSettings(data) {
+      return data is map &&
+        data.keys().hasAll(['storeName', 'migrationCompleted']) &&
+        data.keys().hasOnly(['storeName', 'migrationCompleted', 'migratedAt', 'migrationCounts', 'ecotrackConfig']) &&
+        data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 120 &&
+        data.migrationCompleted is bool &&
+        (!('migratedAt' in data) || (data.migratedAt is string && data.migratedAt.size() <= 64)) &&
+        (!('migrationCounts' in data) || data.migrationCounts is map) &&
+        (!('ecotrackConfig' in data) || data.ecotrackConfig is map);
+    }
+
+    function isValidAdminUser(data) {
+      return data is map &&
+        data.keys().hasAll(['uid', 'email', 'role']) &&
+        data.keys().hasOnly(['uid', 'email', 'role']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 180 &&
+        data.role == 'admin';
+    }
+
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (existing().published == true || isAdmin());
+      allow list: if isOwnerEmail() || existing().published == true;
+      allow create: if isValidId(productId) && isAdmin() && isValidProduct(incoming()) && incoming().id == productId;
+      allow update: if isValidId(productId) && isAdmin() && isValidProduct(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'price', 'description', 'image', 'galleryImages', 'colors', 'colorStocks', 'stock', 'published', 'featured', 'updatedAt']);
+      allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isAdmin();
+      allow list: if isOwnerEmail();
+      allow create: if isValidId(orderId) && (
+        (isAdmin() && isValidOrderBase(incoming()) && incoming().id == orderId) ||
+        (
+          isValidOrderCreate(incoming()) &&
+          incoming().id == orderId &&
+          exists(/databases/$(database)/documents/wilayas/$(incoming().wilayaCode)) &&
+          exists(/databases/$(database)/documents/deliveryOffices/$(incoming().officeId))
+        )
+      );
+      allow update: if isValidId(orderId) && isAdmin() && isValidOrderBase(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().orderNumber == existing().orderNumber &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt', 'ecotrackTracking', 'ecotrackSyncedAt', 'ecotrackStatus']);
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    match /deliveryOffices/{officeId} {
+      allow get: if isValidId(officeId);
+      allow list: if isOwnerEmail() || existing().active == true;
+      allow create: if isValidId(officeId) && isAdmin() && isValidDeliveryOffice(incoming()) && incoming().id == officeId;
+      allow update: if isValidId(officeId) && isAdmin() && isValidDeliveryOffice(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'active', 'note']);
+      allow delete: if isValidId(officeId) && isAdmin();
+    }
+
+    match /wilayas/{wilayaCode} {
+      allow get: if isValidId(wilayaCode);
+      allow list: if true;
+      allow create: if isValidId(wilayaCode) && isAdmin() && isValidWilaya(incoming()) && incoming().code == wilayaCode;
+      allow update: if isValidId(wilayaCode) && isAdmin() && isValidWilaya(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['nameAr', 'nameFr', 'region', 'municipalities', 'rates']);
+      allow delete: if isValidId(wilayaCode) && isAdmin();
+    }
+
+    match /municipalityOverrides/{overrideId} {
+      allow get: if isValidId(overrideId);
+      allow list: if true;
+      allow create: if isValidId(overrideId) && isAdmin() && isValidMunicipalityOverride(incoming()) && incoming().id == overrideId;
+      allow update: if isValidId(overrideId) && isAdmin() && isValidMunicipalityOverride(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['wilayaCode', 'municipalityName', 'officeId', 'homePrice', 'deskPrice']);
+      allow delete: if isValidId(overrideId) && isAdmin();
+    }
+
+    match /socials/{socialId} {
+      allow get: if isValidId(socialId) && (existing().active == true || isAdmin());
+      allow list: if isOwnerEmail() || existing().active == true;
+      allow create: if isValidId(socialId) && isAdmin() && isValidSocialChannel(incoming()) && incoming().id == socialId;
+      allow update: if isValidId(socialId) && isAdmin() && isValidSocialChannel(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'label', 'value', 'url', 'active']);
+      allow delete: if isValidId(socialId) && isAdmin();
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if isOwnerEmail();
+      allow create: if isValidId(settingId) && isAdmin() && isValidSettings(incoming());
+      allow update: if isValidId(settingId) && isAdmin() && isValidSettings(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'migrationCompleted', 'migratedAt', 'migrationCounts', 'ecotrackConfig']);
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isAdmin();
+      allow list: if isOwnerEmail();
+      allow create: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming()) && incoming().uid == uid;
+      allow update: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']);
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+  }
+}
