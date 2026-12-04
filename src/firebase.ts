@@ -1,8 +1,41 @@
 import { initializeApp } from 'firebase/app';
+import {
+  ReCaptchaV3Provider,
+  getToken as getAppCheckTokenFromSdk,
+  initializeAppCheck,
+  type AppCheck,
+} from 'firebase/app-check';
 import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 export const app = initializeApp(firebaseConfig);
+
+const recaptchaSiteKey = String(
+  import.meta.env.VITE_RECAPTCHA_SITE_KEY || firebaseConfig.recaptchaSiteKey || ''
+).trim();
+
+let appCheckInstance: AppCheck | null = null;
+if (typeof window !== 'undefined' && recaptchaSiteKey) {
+  try {
+    appCheckInstance = initializeAppCheck(app, {
+      provider: new ReCaptchaV3Provider(recaptchaSiteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch {
+    appCheckInstance = null;
+  }
+}
+
+export async function getOptionalAppCheckToken(): Promise<string | null> {
+  if (!appCheckInstance) return null;
+  try {
+    const res = await getAppCheckTokenFromSdk(appCheckInstance, false);
+    return res.token || null;
+  } catch {
+    return null;
+  }
+}
+
 export const db = initializeFirestore(
   app,
   { experimentalAutoDetectLongPolling: true },

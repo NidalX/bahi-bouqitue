@@ -400,7 +400,11 @@ async function startServer() {
     };
 
     const customerName = String(body.customerName || '').trim();
-    const customerPhone = String(body.customerPhone || '').trim();
+    const customerPhone = String(body.customerPhone || '')
+      .trim()
+      .replace(/[\s\-().\/]/g, '')
+      .replace(/^\+213/, '0')
+      .replace(/^00213/, '0');
     const wilayaCode = String(body.wilayaCode || '').trim();
     const municipality = String(body.municipality || '').trim();
     const officeId = String(body.officeId || '').trim();
@@ -409,6 +413,11 @@ async function startServer() {
 
     if (!customerName || !customerPhone || !wilayaCode || !municipality || !officeId) {
       res.status(400).json({ error: 'يرجى ملء جميع معلومات الزبون والتوصيل المطلوبة' });
+      return;
+    }
+
+    if (!/^0[567][0-9]{8}$/.test(customerPhone)) {
+      res.status(400).json({ error: 'يرجى إدخال رقم هاتف جزائري صحيح مكون من 10 أرقام يبدأ بـ 05 أو 06 أو 07' });
       return;
     }
 

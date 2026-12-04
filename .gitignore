@@ -6,5 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+.aistudio/
+.vercel/
 data/store.json
+data/store.backup.json
 data/uploads/

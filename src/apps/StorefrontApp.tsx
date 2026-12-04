@@ -33,7 +33,14 @@ import type {
   WilayaData,
 } from '../types/store';
 import { SIZES } from '../types/store';
-import { getProductSizeStock, resolveDeliveryFee } from '../utils/delivery';
+import {
+  getOrderCooldownRemainingSeconds,
+  getProductSizeStock,
+  isValidAlgerianMobile,
+  normalizeAlgerianPhone,
+  recordOrderSubmissionTimestamp,
+  resolveDeliveryFee,
+} from '../utils/delivery';
 
 const CheckoutDrawer = lazy(() =>
   import('../components/CheckoutDrawer').then((m) => ({ default: m.CheckoutDrawer }))
@@ -461,6 +468,16 @@ export function StorefrontApp() {
     deliveryType: DeliveryType;
     addressNote: string;
   }): Promise<Order> => {
+    const cooldownRemaining = getOrderCooldownRemainingSeconds();
+    if (cooldownRemaining > 0) {
+      throw new Error(`يرجى الانتظار ${cooldownRemaining} ثانية قبل إرسال طلب جديد لتفادي التكرار`);
+    }
+
+    const normalizedPhone = normalizeAlgerianPhone(payload.customerPhone);
+    if (!isValidAlgerianMobile(normalizedPhone)) {
+      throw new Error('يرجى إدخال رقم هاتف جزائري صحيح مكون من 10 أرقام يبدأ بـ 05 أو 06 أو 07');
+    }
+
     const wilaya = store.wilayas.find((w) => w.code === payload.wilayaCode);
     const office = store.offices.find((o) => o.id === payload.officeId && o.active);
     if (!wilaya || !office) {
@@ -480,14 +497,15 @@ export function StorefrontApp() {
           `الكمية المطلوبة من "${prod.name}" (مقاس ${item.size}) تتجاوز المخزون المتوفر (${avail})`
         );
       }
-      subtotal += prod.price * item.quantity;
+      const cleanUnitPrice = Math.max(0, Math.round(prod.price));
+      subtotal += cleanUnitPrice * item.quantity;
       orderItems.push({
         productId: prod.id,
         productName: prod.name,
         size: item.size,
         ...(item.color ? { color: item.color } : {}),
         quantity: item.quantity,
-        unitPrice: prod.price,
+        unitPrice: cleanUnitPrice,
         image: prod.image.length <= 2048 ? prod.image : '',
       });
     }
@@ -511,13 +529,17 @@ export function StorefrontApp() {
       );
     }
 
+    const cleanSubtotal = Math.max(0, Math.round(subtotal));
+    const cleanDeliveryFee = Math.max(0, Math.round(deliveryFee));
+    const cleanTotal = cleanSubtotal + cleanDeliveryFee;
+
     const { id: orderId, orderNumber } = generateOrderIdentifiers();
     const orderObj: Order = {
       id: orderId,
       orderNumber,
       createdAt: new Date().toISOString(),
       customerName: payload.customerName,
-      customerPhone: payload.customerPhone,
+      customerPhone: normalizedPhone,
       wilayaCode: wilaya.code,
       wilayaName: wilaya.nameAr,
       municipality: payload.municipality,
@@ -526,15 +548,16 @@ export function StorefrontApp() {
       deliveryType: payload.deliveryType,
       addressNote: payload.addressNote || '',
       items: orderItems,
-      subtotal,
-      deliveryFee,
-      total: subtotal + deliveryFee,
+      subtotal: cleanSubtotal,
+      deliveryFee: cleanDeliveryFee,
+      total: cleanTotal,
       status: 'new',
     };
 
     let firestoreError: unknown = null;
     try {
       const savedOrder = await createOrderInFirestore(orderObj);
+      recordOrderSubmissionTimestamp();
       setCart([]);
       return savedOrder;
     } catch (err) {
@@ -547,6 +570,7 @@ export function StorefrontApp() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ...payload,
+        customerPhone: normalizedPhone,
         items: cart,
       }),
     });
@@ -573,6 +597,7 @@ export function StorefrontApp() {
     if (data.store) {
       setFallbackStore(data.store);
     }
+    recordOrderSubmissionTimestamp();
     setCart([]);
     return data.order;
   };

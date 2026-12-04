@@ -7,6 +7,7 @@ import type {
   SocialChannel,
   WilayaData,
 } from '../types/store';
+import { isValidAlgerianMobile, normalizeAlgerianPhone } from '../utils/delivery';
 
 interface FirestoreRestValue {
   stringValue?: string;
@@ -115,12 +116,28 @@ async function runFirestorePublicQuery<T>(
     };
   }
 
+  const recaptchaSiteKey = String(
+    import.meta.env.VITE_RECAPTCHA_SITE_KEY || firebaseConfig.recaptchaSiteKey || ''
+  ).trim();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (recaptchaSiteKey) {
+    try {
+      const { getOptionalAppCheckToken } = await import('../firebase');
+      const appCheckToken = await getOptionalAppCheckToken();
+      if (appCheckToken) {
+        headers['X-Firebase-AppCheck'] = appCheckToken;
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ structuredQuery }),
       signal: controller.signal,
     });
@@ -272,12 +289,20 @@ export async function fetchDeliveryMetaFromFirestore(): Promise<{
 
 export async function createOrderInFirestore(order: Order): Promise<Order> {
   const id = sanitizeId(order.id);
+  const normalizedPhone = normalizeAlgerianPhone(order.customerPhone);
+  if (!isValidAlgerianMobile(normalizedPhone)) {
+    throw new Error('يرجى إدخال رقم هاتف جزائري صحيح مكون من 10 أرقام يبدأ بـ 05 أو 06 أو 07');
+  }
+  const subtotal = Math.max(0, Math.round(order.subtotal));
+  const deliveryFee = Math.max(0, Math.round(order.deliveryFee));
+  const total = subtotal + deliveryFee;
+
   const payload: Order = {
     id,
     orderNumber: String(order.orderNumber).slice(0, 32),
     createdAt: order.createdAt || new Date().toISOString(),
     customerName: String(order.customerName).slice(0, 120),
-    customerPhone: String(order.customerPhone).slice(0, 32),
+    customerPhone: normalizedPhone,
     wilayaCode: String(order.wilayaCode).slice(0, 4),
     wilayaName: String(order.wilayaName).slice(0, 80),
     municipality: String(order.municipality).slice(0, 100),
@@ -286,9 +311,9 @@ export async function createOrderInFirestore(order: Order): Promise<Order> {
     deliveryType: order.deliveryType === 'desk' ? 'desk' : 'home',
     addressNote: String(order.addressNote || '').slice(0, 500),
     items: order.items.slice(0, 20),
-    subtotal: Math.max(0, Math.round(order.subtotal)),
-    deliveryFee: Math.max(0, Math.round(order.deliveryFee)),
-    total: Math.max(0, Math.round(order.total)),
+    subtotal,
+    deliveryFee,
+    total,
     status: 'new',
   };
 

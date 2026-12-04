@@ -29,7 +29,7 @@
         "orderNumber": { "type": "string", "minLength": 2, "maxLength": 32 },
         "createdAt": { "type": "string", "maxLength": 64 },
         "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "customerPhone": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "customerPhone": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^0[567][0-9]{8}$" },
         "wilayaCode": { "type": "string", "minLength": 1, "maxLength": 4 },
         "wilayaName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "municipality": { "type": "string", "minLength": 1, "maxLength": 100 },

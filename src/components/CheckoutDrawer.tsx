@@ -21,8 +21,11 @@ import type {
 } from '../types/store';
 import {
   formatDzd,
+  getOrderCooldownRemainingSeconds,
   getProductSizeStock,
   getWilayaDeliveryAvailability,
+  isValidAlgerianMobile,
+  normalizeAlgerianPhone,
   resolveDeliveryFee,
 } from '../utils/delivery';
 
@@ -203,13 +206,22 @@ export function CheckoutDrawer({
   const submitOrder = async () => {
     setErrorMsg('');
 
+    const cooldownRemaining = getOrderCooldownRemainingSeconds();
+    if (cooldownRemaining > 0) {
+      setErrorMsg(`يرجى الانتظار ${cooldownRemaining} ثانية قبل إرسال طلب جديد لتفادي التكرار`);
+      scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
     if (!customerName.trim()) {
       setErrorMsg('يرجى إدخال الاسم الكامل');
       scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    if (customerPhone.trim().length < 9) {
-      setErrorMsg('يرجى إدخال رقم هاتف جزائري صحيح (9 أرقام على الأقل)');
+
+    const normalizedPhone = normalizeAlgerianPhone(customerPhone);
+    if (!isValidAlgerianMobile(normalizedPhone)) {
+      setErrorMsg('يرجى إدخال رقم هاتف جزائري صحيح مكون من 10 أرقام يبدأ بـ 05 أو 06 أو 07');
       scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
@@ -236,7 +248,7 @@ export function CheckoutDrawer({
     try {
       const order = await onPlaceOrder({
         customerName: customerName.trim(),
-        customerPhone: customerPhone.trim(),
+        customerPhone: normalizedPhone,
         wilayaCode: selectedWilaya.code,
         municipality: effectiveMunicipality,
         officeId: effectiveOfficeId,
@@ -489,6 +501,9 @@ export function CheckoutDrawer({
                       <span className="text-xs font-semibold text-[#3C3E44]">رقم الهاتف *</span>
                       <input
                         type="tel"
+                        inputMode="tel"
+                        autoComplete="tel"
+                        maxLength={20}
                         dir="ltr"
                         value={customerPhone}
                         onChange={(e) => setCustomerPhone(e.target.value)}

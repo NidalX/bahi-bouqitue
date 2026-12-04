@@ -12,6 +12,50 @@ export function formatDzd(amount: number): string {
   return `${Math.round(amount).toLocaleString('fr-DZ')} د.ج`;
 }
 
+export const ORDER_COOLDOWN_MS = 45_000;
+export const LAST_ORDER_AT_STORAGE_KEY = 'bahi_boutique_last_order_at';
+
+export function normalizeAlgerianPhone(raw: string): string {
+  const ascii = String(raw || '')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+  let cleaned = ascii.replace(/[\s\-().\/]/g, '');
+  if (cleaned.startsWith('+213')) {
+    cleaned = `0${cleaned.slice(4)}`;
+  } else if (cleaned.startsWith('00213')) {
+    cleaned = `0${cleaned.slice(5)}`;
+  } else if (cleaned.startsWith('213') && cleaned.length === 12) {
+    cleaned = `0${cleaned.slice(3)}`;
+  }
+  return cleaned;
+}
+
+export function isValidAlgerianMobile(phone: string): boolean {
+  return /^0[567][0-9]{8}$/.test(phone);
+}
+
+export function getOrderCooldownRemainingSeconds(now = Date.now()): number {
+  try {
+    const raw = localStorage.getItem(LAST_ORDER_AT_STORAGE_KEY);
+    if (!raw) return 0;
+    const lastAt = Number(raw);
+    if (!Number.isFinite(lastAt) || lastAt <= 0 || lastAt > now) return 0;
+    const elapsed = now - lastAt;
+    if (elapsed >= ORDER_COOLDOWN_MS) return 0;
+    return Math.ceil((ORDER_COOLDOWN_MS - elapsed) / 1000);
+  } catch {
+    return 0;
+  }
+}
+
+export function recordOrderSubmissionTimestamp(now = Date.now()): void {
+  try {
+    localStorage.setItem(LAST_ORDER_AT_STORAGE_KEY, String(now));
+  } catch {
+    // Ignore storage quota or privacy mode errors
+  }
+}
+
 export function getTotalProductStock(product: Product): number {
   return (
     (product.stock?.S ?? 0) +

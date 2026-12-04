@@ -32,7 +32,11 @@ import type {
   WilayaData,
 } from '../types/store';
 import { SIZES } from '../types/store';
-import { computeTotalStockFromColorStocks } from '../utils/delivery';
+import {
+  computeTotalStockFromColorStocks,
+  isValidAlgerianMobile,
+  normalizeAlgerianPhone,
+} from '../utils/delivery';
 
 export interface PublicStoreSnapshot {
   products: Product[];
@@ -467,12 +471,18 @@ export async function uploadProductImageWithFallback(params: {
 
 export async function createOrderInFirestore(order: Order): Promise<Order> {
   const id = sanitizeId(order.id);
+  const normalizedPhone = normalizeAlgerianPhone(order.customerPhone);
+  if (!isValidAlgerianMobile(normalizedPhone)) {
+    throw new Error('يرجى إدخال رقم هاتف جزائري صحيح مكون من 10 أرقام يبدأ بـ 05 أو 06 أو 07');
+  }
+  const subtotal = Math.max(0, Math.round(order.subtotal));
+  const deliveryFee = Math.max(0, Math.round(order.deliveryFee));
   const payload: Order = {
     id,
     orderNumber: String(order.orderNumber).slice(0, 32),
     createdAt: order.createdAt || new Date().toISOString(),
     customerName: String(order.customerName).slice(0, 120),
-    customerPhone: String(order.customerPhone).slice(0, 32),
+    customerPhone: normalizedPhone,
     wilayaCode: String(order.wilayaCode).slice(0, 4),
     wilayaName: String(order.wilayaName).slice(0, 80),
     municipality: String(order.municipality).slice(0, 100),
@@ -481,9 +491,9 @@ export async function createOrderInFirestore(order: Order): Promise<Order> {
     deliveryType: order.deliveryType === 'desk' ? 'desk' : 'home',
     addressNote: String(order.addressNote || '').slice(0, 500),
     items: order.items.slice(0, 20),
-    subtotal: Math.max(0, Math.round(order.subtotal)),
-    deliveryFee: Math.max(0, Math.round(order.deliveryFee)),
-    total: Math.max(0, Math.round(order.total)),
+    subtotal,
+    deliveryFee,
+    total: subtotal + deliveryFee,
     status: 'new',
   };
 

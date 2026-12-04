@@ -115,7 +115,11 @@ service cloud.firestore {
     }
 
     function isValidOrderCreate(data) {
-      return isValidOrderBase(data) && data.status == 'new';
+      return isValidOrderBase(data) &&
+        data.status == 'new' &&
+        data.customerPhone.size() == 10 &&
+        data.customerPhone.matches('^0[567][0-9]{8}$') &&
+        data.total == data.subtotal + data.deliveryFee;
     }
 
     function isValidDeliveryOffice(data) {
