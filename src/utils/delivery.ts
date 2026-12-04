@@ -62,13 +62,34 @@ export function getFirstAvailableSize(product: Product, color?: string): SizeKey
   return 'M';
 }
 
+export function getWilayaDeliveryAvailability(
+  wilaya: WilayaData | undefined,
+  officeId: string
+): { anyAvailable: boolean; homeAvailable: boolean; deskAvailable: boolean } {
+  if (!wilaya || !officeId) {
+    return { anyAvailable: false, homeAvailable: false, deskAvailable: false };
+  }
+  const rate = wilaya.rates?.[officeId];
+  if (!rate) {
+    return { anyAvailable: true, homeAvailable: true, deskAvailable: true };
+  }
+  if (rate.available === false) {
+    return { anyAvailable: false, homeAvailable: false, deskAvailable: false };
+  }
+  const homeAvailable = rate.homeAvailable !== false;
+  const deskAvailable = rate.deskAvailable !== false;
+  return {
+    anyAvailable: homeAvailable || deskAvailable,
+    homeAvailable,
+    deskAvailable,
+  };
+}
+
 export function isWilayaAvailableForOffice(
   wilaya: WilayaData | undefined,
   officeId: string
 ): boolean {
-  if (!wilaya || !officeId) return false;
-  const rate = wilaya.rates?.[officeId];
-  return rate ? rate.available !== false : true;
+  return getWilayaDeliveryAvailability(wilaya, officeId).anyAvailable;
 }
 
 export function resolveDeliveryFee(params: {
@@ -77,15 +98,41 @@ export function resolveDeliveryFee(params: {
   officeId: string;
   deliveryType: DeliveryType;
   overrides: MunicipalityOverride[];
-}): { fee: number; isOverride: boolean; available: boolean } {
+}): {
+  fee: number;
+  isOverride: boolean;
+  available: boolean;
+  homeAvailable: boolean;
+  deskAvailable: boolean;
+  anyAvailable: boolean;
+} {
   const { wilaya, municipality, officeId, deliveryType, overrides } = params;
-  if (!wilaya || !officeId) {
-    return { fee: 0, isOverride: false, available: false };
+  const { anyAvailable, homeAvailable, deskAvailable } = getWilayaDeliveryAvailability(
+    wilaya,
+    officeId
+  );
+
+  if (!wilaya || !officeId || !anyAvailable) {
+    return {
+      fee: 0,
+      isOverride: false,
+      available: false,
+      homeAvailable: false,
+      deskAvailable: false,
+      anyAvailable: false,
+    };
   }
 
-  const rate = wilaya.rates?.[officeId];
-  if (rate && rate.available === false) {
-    return { fee: 0, isOverride: false, available: false };
+  const modeAvailable = deliveryType === 'home' ? homeAvailable : deskAvailable;
+  if (!modeAvailable) {
+    return {
+      fee: 0,
+      isOverride: false,
+      available: false,
+      homeAvailable,
+      deskAvailable,
+      anyAvailable,
+    };
   }
 
   const normalizedMunicipality = municipality.trim();
@@ -101,16 +148,30 @@ export function resolveDeliveryFee(params: {
       fee: deliveryType === 'home' ? override.homePrice : override.deskPrice,
       isOverride: true,
       available: true,
+      homeAvailable,
+      deskAvailable,
+      anyAvailable,
     };
   }
 
+  const rate = wilaya.rates?.[officeId];
   if (!rate) {
-    return { fee: 0, isOverride: false, available: true };
+    return {
+      fee: 0,
+      isOverride: false,
+      available: true,
+      homeAvailable,
+      deskAvailable,
+      anyAvailable,
+    };
   }
 
   return {
     fee: deliveryType === 'home' ? rate.homePrice : rate.deskPrice,
     isOverride: false,
     available: true,
+    homeAvailable,
+    deskAvailable,
+    anyAvailable,
   };
 }

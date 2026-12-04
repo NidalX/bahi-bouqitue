@@ -434,7 +434,7 @@ export function StorefrontApp() {
       throw new Error('سلة المشتريات فارغة');
     }
 
-    const { fee: deliveryFee, available: deliveryAvailable } = resolveDeliveryFee({
+    const { fee: deliveryFee, available: deliveryAvailable, anyAvailable } = resolveDeliveryFee({
       wilaya,
       municipality: payload.municipality,
       officeId: office.id,
@@ -443,7 +443,9 @@ export function StorefrontApp() {
     });
     if (!deliveryAvailable) {
       throw new Error(
-        `عذراً، لا يوجد توصيل متاح إلى ولاية ${wilaya.nameAr} عبر مكتب ${office.name}`
+        anyAvailable
+          ? `عذراً، خدمة ${payload.deliveryType === 'home' ? 'التوصيل للمنزل' : 'الاستلام من المكتب'} غير متاحة حالياً في ولاية ${wilaya.nameAr} عبر مكتب ${office.name}`
+          : `عذراً، لا يوجد توصيل متاح إلى ولاية ${wilaya.nameAr} عبر مكتب ${office.name}`
       );
     }
 

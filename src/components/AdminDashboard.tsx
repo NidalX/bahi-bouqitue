@@ -375,6 +375,7 @@ export function AdminDashboard({
           headers: { Authorization: `Bearer ${token}` },
         });
         const ct = res.headers.get('content-type') || '';
+        const rawText = ct.includes('application/json') ? '' : await res.text().catch(() => '');
         const payload = ct.includes('application/json')
           ? ((await res.json()) as {
               configured?: boolean;
@@ -385,10 +386,19 @@ export function AdminDashboard({
             })
           : null;
         if (!res.ok || !payload) {
+          console.error('[AdminDashboard] /api/ecotrack/status non-OK response:', {
+            status: res.status,
+            payload,
+            rawText: rawText.slice(0, 200),
+          });
           setEcotrackStatus((prev) => ({
             ...prev,
             loading: false,
-            statusError: payload?.error || `تعذر التحقق من الخادم (HTTP ${res.status})`,
+            statusError:
+              payload?.error ||
+              (rawText
+                ? `تعذر التحقق من الخادم (HTTP ${res.status}): ${rawText.replace(/<[^>]+>/g, ' ').trim().slice(0, 120)}`
+                : `تعذر التحقق من الخادم (HTTP ${res.status})`),
           }));
           return;
         }
@@ -543,6 +553,7 @@ export function AdminDashboard({
         headers: { Authorization: `Bearer ${token}` },
       });
       const ct = res.headers.get('content-type') || '';
+      const rawText = ct.includes('application/json') ? '' : await res.text().catch(() => '');
       const payload = ct.includes('application/json')
         ? ((await res.json()) as {
             configured?: boolean;
@@ -562,10 +573,19 @@ export function AdminDashboard({
           statusError: payload.error,
         });
       } else {
+        console.error('[AdminDashboard] refreshEcoTrackStatus failed:', {
+          status: res.status,
+          payload,
+          rawText: rawText.slice(0, 200),
+        });
         setEcotrackStatus((prev) => ({
           ...prev,
           loading: false,
-          statusError: payload?.error || `تعذر التحقق من الخادم (HTTP ${res.status})`,
+          statusError:
+            payload?.error ||
+            (rawText
+              ? `تعذر التحقق من الخادم (HTTP ${res.status}): ${rawText.replace(/<[^>]+>/g, ' ').trim().slice(0, 120)}`
+              : `تعذر التحقق من الخادم (HTTP ${res.status})`),
         }));
       }
     } catch {
@@ -637,6 +657,7 @@ export function AdminDashboard({
       });
 
       const ct = res.headers.get('content-type') || '';
+      const rawText = ct.includes('application/json') ? '' : await res.text().catch(() => '');
       const payload = ct.includes('application/json')
         ? ((await res.json()) as {
             ok?: boolean;
@@ -649,11 +670,21 @@ export function AdminDashboard({
         : null;
 
       if (!res.ok || !payload?.ok || !payload?.tracking) {
+        console.error('[AdminDashboard] /api/ecotrack/create failed:', {
+          orderNumber: ord.orderNumber,
+          status: res.status,
+          payload,
+          rawText: rawText.slice(0, 240),
+        });
         if (res.status === 503) {
           setShowEcoTrackSettings(true);
         }
+        const cleanedSnippet = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
         throw new Error(
-          payload?.error || `رفض خادم التوصيل الطلب (HTTP ${res.status})`
+          payload?.error ||
+            (cleanedSnippet
+              ? `رفض خادم التوصيل الطلب (HTTP ${res.status}): ${cleanedSnippet}`
+              : `رفض خادم التوصيل الطلب (HTTP ${res.status})`)
         );
       }
 
@@ -1056,8 +1087,13 @@ export function AdminDashboard({
           homePrice: 700,
           deskPrice: 450,
           available: true,
+          homeAvailable: true,
+          deskAvailable: true,
         };
-        const nextAvailable = prevRate.available === false;
+        const currentlyAnyAvailable =
+          prevRate.available !== false &&
+          (prevRate.homeAvailable !== false || prevRate.deskAvailable !== false);
+        const nextAvailable = !currentlyAnyAvailable;
         return {
           ...w,
           rates: {
@@ -1065,6 +1101,39 @@ export function AdminDashboard({
             [selectedOfficeId]: {
               ...prevRate,
               available: nextAvailable,
+              homeAvailable: nextAvailable,
+              deskAvailable: nextAvailable,
+            },
+          },
+        };
+      })
+    );
+  };
+
+  const handleToggleWilayaModeAvailability = (wilayaCode: string, mode: 'home' | 'desk') => {
+    setLocalWilayas((prev) =>
+      prev.map((w) => {
+        if (w.code !== wilayaCode) return w;
+        const prevRate = w.rates[selectedOfficeId] || {
+          homePrice: 700,
+          deskPrice: 450,
+          available: true,
+          homeAvailable: true,
+          deskAvailable: true,
+        };
+        const prevHome = prevRate.available === false ? false : prevRate.homeAvailable !== false;
+        const prevDesk = prevRate.available === false ? false : prevRate.deskAvailable !== false;
+        const nextHome = mode === 'home' ? !prevHome : prevHome;
+        const nextDesk = mode === 'desk' ? !prevDesk : prevDesk;
+        return {
+          ...w,
+          rates: {
+            ...w.rates,
+            [selectedOfficeId]: {
+              ...prevRate,
+              homeAvailable: nextHome,
+              deskAvailable: nextDesk,
+              available: nextHome || nextDesk,
             },
           },
         };
@@ -1087,6 +1156,8 @@ export function AdminDashboard({
             [selectedOfficeId]: {
               ...prevRate,
               available,
+              homeAvailable: available,
+              deskAvailable: available,
             },
           },
         };
@@ -1099,18 +1170,62 @@ export function AdminDashboard({
     );
   };
 
+  const handleBulkSetModeAvailability = (mode: 'home' | 'desk', modeAvailable: boolean) => {
+    setLocalWilayas((prev) =>
+      prev.map((w) => {
+        if (regionFilter !== 'all' && w.region !== regionFilter) return w;
+        const prevRate = w.rates[selectedOfficeId] || {
+          homePrice: 700,
+          deskPrice: 450,
+          available: true,
+        };
+        const prevHome = prevRate.available === false ? false : prevRate.homeAvailable !== false;
+        const prevDesk = prevRate.available === false ? false : prevRate.deskAvailable !== false;
+        const nextHome = mode === 'home' ? modeAvailable : prevHome;
+        const nextDesk = mode === 'desk' ? modeAvailable : prevDesk;
+        return {
+          ...w,
+          rates: {
+            ...w.rates,
+            [selectedOfficeId]: {
+              ...prevRate,
+              homeAvailable: nextHome,
+              deskAvailable: nextDesk,
+              available: nextHome || nextDesk,
+            },
+          },
+        };
+      })
+    );
+    const modeLabel = mode === 'home' ? 'التوصيل للمنزل' : 'الاستلام من المكتب';
+    showToast(
+      modeAvailable
+        ? `تم تفعيل "${modeLabel}" لـ ${REGION_LABELS[regionFilter]} (اضغط حفظ لتثبيت التغييرات)`
+        : `تم إيقاف "${modeLabel}" لـ ${REGION_LABELS[regionFilter]} (اضغط حفظ لتثبيت التغييرات)`
+    );
+  };
+
   const handleBulkApplyRates = () => {
     const h = Math.max(0, Math.round(Number(bulkHome) || 0));
     const d = Math.max(0, Math.round(Number(bulkDesk) || 0));
     setLocalWilayas((prev) =>
       prev.map((w) => {
         if (regionFilter !== 'all' && w.region !== regionFilter) return w;
-        const prevAvail = w.rates[selectedOfficeId]?.available ?? true;
+        const prevRate = w.rates[selectedOfficeId];
+        const prevAvail = prevRate?.available ?? true;
+        const prevHomeAvail = prevRate?.homeAvailable ?? prevAvail;
+        const prevDeskAvail = prevRate?.deskAvailable ?? prevAvail;
         return {
           ...w,
           rates: {
             ...w.rates,
-            [selectedOfficeId]: { homePrice: h, deskPrice: d, available: prevAvail },
+            [selectedOfficeId]: {
+              homePrice: h,
+              deskPrice: d,
+              available: prevAvail,
+              homeAvailable: prevHomeAvail,
+              deskAvailable: prevDeskAvail,
+            },
           },
         };
       })
@@ -1136,7 +1251,13 @@ export function AdminDashboard({
         ...w,
         rates: {
           ...w.rates,
-          [id]: { homePrice: 700, deskPrice: 450, available: true },
+          [id]: {
+            homePrice: 700,
+            deskPrice: 450,
+            available: true,
+            homeAvailable: true,
+            deskAvailable: true,
+          },
         },
       }))
     );
@@ -2861,20 +2982,34 @@ export function AdminDashboard({
                       </span>
                     </h3>
                     <p className="text-[11px] text-[#64676E] tabular-nums">
-                      متاح التوصيل:{' '}
+                      متاح للمنزل:{' '}
                       <span className="font-bold text-[#1E6F4E]">
                         {
-                          localWilayas.filter(
-                            (w) => (w.rates[selectedOfficeId]?.available ?? true) !== false
-                          ).length
+                          localWilayas.filter((w) => {
+                            const r = w.rates[selectedOfficeId];
+                            return r?.available !== false && r?.homeAvailable !== false;
+                          }).length
+                        }
+                      </span>{' '}
+                      · متاح للمكتب:{' '}
+                      <span className="font-bold text-[#1E6F4E]">
+                        {
+                          localWilayas.filter((w) => {
+                            const r = w.rates[selectedOfficeId];
+                            return r?.available !== false && r?.deskAvailable !== false;
+                          }).length
                         }
                       </span>{' '}
                       · لا يوجد توصيل:{' '}
                       <span className="font-bold text-[#9B1C1C]">
                         {
-                          localWilayas.filter(
-                            (w) => w.rates[selectedOfficeId]?.available === false
-                          ).length
+                          localWilayas.filter((w) => {
+                            const r = w.rates[selectedOfficeId];
+                            return (
+                              r?.available === false ||
+                              (r?.homeAvailable === false && r?.deskAvailable === false)
+                            );
+                          }).length
                         }
                       </span>
                     </p>
@@ -2901,49 +3036,84 @@ export function AdminDashboard({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-end gap-3 rounded-lg bg-[#FAF9F7] border border-black/8 p-3.5">
-                  <span className="text-xs font-semibold text-[#4A4C52] w-full sm:w-auto">
-                    تطبيق سعر موحد على المجموعة الظاهرة:
-                  </span>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-[#64676E]">سعر المنزل (د.ج)</span>
-                    <input
-                      type="number"
-                      value={bulkHome}
-                      onChange={(e) => setBulkHome(e.target.value)}
-                      className="h-9 w-24 sm:w-28 rounded-md border border-black/14 bg-white px-2 text-xs font-mono-num"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-[#64676E]">سعر المكتب (د.ج)</span>
-                    <input
-                      type="number"
-                      value={bulkDesk}
-                      onChange={(e) => setBulkDesk(e.target.value)}
-                      className="h-9 w-24 sm:w-28 rounded-md border border-black/14 bg-white px-2 text-xs font-mono-num"
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleBulkApplyRates}
-                    className="h-9 rounded-md bg-[#141518] px-4 text-xs font-semibold text-white hover:bg-[#272930]"
-                  >
-                    تطبيق على {REGION_LABELS[regionFilter]}
-                  </button>
-                  <div className="flex flex-wrap items-center gap-2 sm:mr-auto">
+                <div className="space-y-3 rounded-lg bg-[#FAF9F7] border border-black/8 p-3.5">
+                  <div className="flex flex-wrap items-end gap-3">
+                    <span className="text-xs font-semibold text-[#4A4C52] w-full sm:w-auto">
+                      تطبيق سعر موحد على المجموعة الظاهرة:
+                    </span>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-[#64676E]">سعر المنزل (د.ج)</span>
+                      <input
+                        type="number"
+                        value={bulkHome}
+                        onChange={(e) => setBulkHome(e.target.value)}
+                        className="h-9 w-24 sm:w-28 rounded-md border border-black/14 bg-white px-2 text-xs font-mono-num"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-[#64676E]">سعر المكتب (د.ج)</span>
+                      <input
+                        type="number"
+                        value={bulkDesk}
+                        onChange={(e) => setBulkDesk(e.target.value)}
+                        className="h-9 w-24 sm:w-28 rounded-md border border-black/14 bg-white px-2 text-xs font-mono-num"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleBulkApplyRates}
+                      className="h-9 rounded-md bg-[#141518] px-4 text-xs font-semibold text-white hover:bg-[#272930]"
+                    >
+                      تطبيق على {REGION_LABELS[regionFilter]}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-black/6">
+                    <span className="text-[11px] font-semibold text-[#64676E] pl-1">
+                      إعدادات التوفر لـ {REGION_LABELS[regionFilter]}:
+                    </span>
                     <button
                       type="button"
                       onClick={() => handleBulkSetAvailability(true)}
-                      className="h-9 rounded-md border border-emerald-400 bg-emerald-50 px-3 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                      className="h-8 rounded-md border border-emerald-400 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100"
                     >
-                      تفعيل التوصيل للمجموعة
+                      تفعيل الكل
                     </button>
                     <button
                       type="button"
                       onClick={() => handleBulkSetAvailability(false)}
-                      className="h-9 rounded-md border border-red-300 bg-red-50 px-3 text-xs font-semibold text-red-900 hover:bg-red-100"
+                      className="h-8 rounded-md border border-red-300 bg-red-50 px-2.5 text-[11px] font-semibold text-red-900 hover:bg-red-100"
                     >
-                      إلغاء التوصيل للمجموعة
+                      إلغاء الكل
+                    </button>
+                    <span className="text-black/20">|</span>
+                    <button
+                      type="button"
+                      onClick={() => handleBulkSetModeAvailability('home', true)}
+                      className="h-8 rounded-md border border-black/15 bg-white px-2.5 text-[11px] font-semibold text-[#141518] hover:bg-black/5"
+                    >
+                      تفعيل المنزل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBulkSetModeAvailability('home', false)}
+                      className="h-8 rounded-md border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      إلغاء المنزل فقط
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBulkSetModeAvailability('desk', true)}
+                      className="h-8 rounded-md border border-black/15 bg-white px-2.5 text-[11px] font-semibold text-[#141518] hover:bg-black/5"
+                    >
+                      تفعيل المكتب
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBulkSetModeAvailability('desk', false)}
+                      className="h-8 rounded-md border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      إلغاء المكتب فقط
                     </button>
                   </div>
                 </div>
@@ -2966,15 +3136,28 @@ export function AdminDashboard({
                           homePrice: 700,
                           deskPrice: 450,
                           available: true,
+                          homeAvailable: true,
+                          deskAvailable: true,
                         };
-                        const isAvail = r.available !== false;
+                        const homeAvail = r.available === false ? false : r.homeAvailable !== false;
+                        const deskAvail = r.available === false ? false : r.deskAvailable !== false;
+                        const isAvail = homeAvail || deskAvail;
+                        const statusLabel = !isAvail
+                          ? 'لا يوجد توصيل'
+                          : homeAvail && deskAvail
+                            ? 'متاح (الكل)'
+                            : homeAvail
+                              ? 'للمنزل فقط'
+                              : 'للمكتب فقط';
                         return (
                           <tr
                             key={w.code}
                             className={`transition-colors ${
-                              isAvail
-                                ? 'hover:bg-[#FAF9F7]'
-                                : 'bg-red-50/75 hover:bg-red-50'
+                              !isAvail
+                                ? 'bg-red-50/75 hover:bg-red-50'
+                                : !homeAvail || !deskAvail
+                                  ? 'bg-amber-50/50 hover:bg-amber-50/80'
+                                  : 'hover:bg-[#FAF9F7]'
                             }`}
                           >
                             <td className="py-2 px-3 font-mono-num font-bold">{w.code}</td>
@@ -2989,38 +3172,68 @@ export function AdminDashboard({
                                 type="button"
                                 onClick={() => handleToggleWilayaAvailability(w.code)}
                                 className={`rounded-md border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap transition-colors ${
-                                  isAvail
+                                  homeAvail && deskAvail
                                     ? 'bg-emerald-100 text-emerald-900 border-emerald-300 hover:bg-emerald-200'
-                                    : 'bg-red-100 text-red-900 border-red-300 hover:bg-red-200'
+                                    : isAvail
+                                      ? 'bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200'
+                                      : 'bg-red-100 text-red-900 border-red-300 hover:bg-red-200'
                                 }`}
                               >
-                                {isAvail ? 'متاح' : 'لا يوجد توصيل'}
+                                {statusLabel}
                               </button>
                             </td>
                             <td className="py-2 px-3 text-[#64676E]">{w.municipalities.length}</td>
                             <td className="py-2 px-3">
-                              <input
-                                type="number"
-                                min={0}
-                                disabled={!isAvail}
-                                value={r.homePrice}
-                                onChange={(e) =>
-                                  handleWilayaRateEdit(w.code, 'homePrice', Number(e.target.value))
-                                }
-                                className="h-8 w-28 rounded-md border border-black/15 bg-white px-2 font-mono-num disabled:opacity-40 disabled:bg-[#F4F4F1]"
-                              />
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  disabled={!homeAvail}
+                                  value={r.homePrice}
+                                  onChange={(e) =>
+                                    handleWilayaRateEdit(w.code, 'homePrice', Number(e.target.value))
+                                  }
+                                  className="h-8 w-24 rounded-md border border-black/15 bg-white px-2 font-mono-num disabled:opacity-40 disabled:bg-[#F4F4F1]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleWilayaModeAvailability(w.code, 'home')}
+                                  className={`h-8 rounded-md border px-2 text-[10px] font-bold whitespace-nowrap transition-colors ${
+                                    homeAvail
+                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                                      : 'border-red-300 bg-red-50 text-red-900 hover:bg-red-100'
+                                  }`}
+                                  title="تفعيل أو إلغاء التوصيل للمنزل"
+                                >
+                                  {homeAvail ? 'منزل ✓' : 'منزل ✕'}
+                                </button>
+                              </div>
                             </td>
                             <td className="py-2 px-3">
-                              <input
-                                type="number"
-                                min={0}
-                                disabled={!isAvail}
-                                value={r.deskPrice}
-                                onChange={(e) =>
-                                  handleWilayaRateEdit(w.code, 'deskPrice', Number(e.target.value))
-                                }
-                                className="h-8 w-28 rounded-md border border-black/15 bg-white px-2 font-mono-num disabled:opacity-40 disabled:bg-[#F4F4F1]"
-                              />
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  disabled={!deskAvail}
+                                  value={r.deskPrice}
+                                  onChange={(e) =>
+                                    handleWilayaRateEdit(w.code, 'deskPrice', Number(e.target.value))
+                                  }
+                                  className="h-8 w-24 rounded-md border border-black/15 bg-white px-2 font-mono-num disabled:opacity-40 disabled:bg-[#F4F4F1]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleWilayaModeAvailability(w.code, 'desk')}
+                                  className={`h-8 rounded-md border px-2 text-[10px] font-bold whitespace-nowrap transition-colors ${
+                                    deskAvail
+                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                                      : 'border-red-300 bg-red-50 text-red-900 hover:bg-red-100'
+                                  }`}
+                                  title="تفعيل أو إلغاء الاستلام من المكتب"
+                                >
+                                  {deskAvail ? 'مكتب ✓' : 'مكتب ✕'}
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );

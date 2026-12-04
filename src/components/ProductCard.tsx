@@ -33,8 +33,9 @@ export function ProductCard({
     [product.colors]
   );
 
-  // Allow swiping only when multiple photos exist and the item isn't restricted to a single color
-  const canSwipe = images.length > 1 && availableColors.length !== 1;
+  // Auto-rotate and allow manual navigation whenever multiple photos exist
+  const hasMultipleImages = images.length > 1;
+  const canSwipe = hasMultipleImages;
 
   const [activeImageIdx, setActiveImageIdx] = useState(0);
   const [failedImages, setFailedImages] = useState<Record<number, boolean>>({});
@@ -73,6 +74,15 @@ export function ProductCard({
       setActiveImageIdx(0);
     }
   }, [activeImageIdx, images.length]);
+
+  // Automatically advance to the next image every 5 seconds
+  useEffect(() => {
+    if (!hasMultipleImages || isDragging) return;
+    const timer = window.setInterval(() => {
+      setActiveImageIdx((prev) => (prev + 1) % images.length);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [hasMultipleImages, images.length, isDragging, activeImageIdx]);
 
   useEffect(() => {
     if (availableColors.length === 0) {
@@ -212,7 +222,7 @@ export function ProductCard({
         {displayedImages.length > 0 ? (
           <div
             className={`flex h-full w-full ${
-              isDragging ? '' : 'transition-transform duration-300 ease-out'
+              isDragging ? '' : 'transition-transform duration-500 ease-out'
             }`}
             style={{
               transform: canSwipe
@@ -289,8 +299,8 @@ export function ProductCard({
               ))}
             </div>
 
-            <span className="absolute top-2.5 left-2.5 rounded-md bg-[#141518]/70 px-2 py-0.5 text-[10px] font-semibold text-white">
-              اسحب الصور ({activeImageIdx + 1}/{displayedImages.length})
+            <span className="absolute top-2.5 left-2.5 rounded-md bg-[#141518]/70 px-2 py-0.5 text-[10px] font-semibold font-mono-num text-white">
+              {activeImageIdx + 1} / {displayedImages.length}
             </span>
           </>
         )}

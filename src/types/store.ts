@@ -38,6 +38,8 @@ export interface OfficeRate {
   homePrice: number;
   deskPrice: number;
   available?: boolean;
+  homeAvailable?: boolean;
+  deskAvailable?: boolean;
 }
 
 export type WilayaRegion = 'north' | 'highlands' | 'south' | 'far_south';

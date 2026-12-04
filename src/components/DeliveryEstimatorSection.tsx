@@ -1,7 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, MapPin, Truck } from 'lucide-react';
 import type { DeliveryOffice, DeliveryType, MunicipalityOverride, WilayaData } from '../types/store';
-import { formatDzd, isWilayaAvailableForOffice, resolveDeliveryFee } from '../utils/delivery';
+import {
+  formatDzd,
+  getWilayaDeliveryAvailability,
+  resolveDeliveryFee,
+} from '../utils/delivery';
 
 interface DeliveryEstimatorSectionProps {
   wilayas: WilayaData[];
@@ -41,6 +45,20 @@ export function DeliveryEstimatorSection({
     activeOffices.find((o) => o.id === selectedOfficeId)?.id || activeOffices[0]?.id || '';
   const effectiveOfficeName =
     activeOffices.find((o) => o.id === effectiveOfficeId)?.name || 'مكتب التوصيل';
+
+  const { anyAvailable, homeAvailable, deskAvailable } = getWilayaDeliveryAvailability(
+    currentWilaya,
+    effectiveOfficeId
+  );
+
+  useEffect(() => {
+    if (!anyAvailable) return;
+    if (deliveryType === 'home' && !homeAvailable && deskAvailable) {
+      setDeliveryType('desk');
+    } else if (deliveryType === 'desk' && !deskAvailable && homeAvailable) {
+      setDeliveryType('home');
+    }
+  }, [anyAvailable, homeAvailable, deskAvailable, deliveryType]);
 
   const { fee, isOverride, available } = resolveDeliveryFee({
     wilaya: currentWilaya,
@@ -97,11 +115,15 @@ export function DeliveryEstimatorSection({
               className="w-full h-11 rounded-lg border border-black/14 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none"
             >
               {wilayas.map((w) => {
-                const isAvail = isWilayaAvailableForOffice(w, effectiveOfficeId);
+                const avail = getWilayaDeliveryAvailability(w, effectiveOfficeId);
+                let suffix = '';
+                if (!avail.anyAvailable) suffix = ' — لا يوجد توصيل';
+                else if (!avail.deskAvailable) suffix = ' — منزل فقط';
+                else if (!avail.homeAvailable) suffix = ' — مكتب فقط';
                 return (
                   <option key={w.code} value={w.code}>
                     {w.code} — {w.nameAr}
-                    {!isAvail ? ' — لا يوجد توصيل' : ''}
+                    {suffix}
                   </option>
                 );
               })}
@@ -113,7 +135,7 @@ export function DeliveryEstimatorSection({
             <select
               value={selectedMunicipality}
               onChange={(e) => setSelectedMunicipality(e.target.value)}
-              disabled={!available}
+              disabled={!anyAvailable}
               className="w-full h-11 rounded-lg border border-black/14 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none disabled:opacity-50"
             >
               {(currentWilaya?.municipalities || []).map((m) => (
@@ -144,33 +166,33 @@ export function DeliveryEstimatorSection({
             <div className="grid grid-cols-2 gap-2 h-11">
               <button
                 type="button"
-                disabled={!available}
+                disabled={!homeAvailable}
                 onClick={() => setDeliveryType('home')}
-                className={`rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
-                  deliveryType === 'home'
+                className={`rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                  deliveryType === 'home' && homeAvailable
                     ? 'border-[#141518] bg-[#141518] text-white'
                     : 'border-black/14 bg-[#F9F9F7] text-[#141518] hover:border-black/30'
                 }`}
               >
-                للمنزل
+                {homeAvailable ? 'للمنزل' : 'المنزل غير متاح'}
               </button>
               <button
                 type="button"
-                disabled={!available}
+                disabled={!deskAvailable}
                 onClick={() => setDeliveryType('desk')}
-                className={`rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
-                  deliveryType === 'desk'
+                className={`rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                  deliveryType === 'desk' && deskAvailable
                     ? 'border-[#141518] bg-[#141518] text-white'
                     : 'border-black/14 bg-[#F9F9F7] text-[#141518] hover:border-black/30'
                 }`}
               >
-                لمكتب التوصيل
+                {deskAvailable ? 'لمكتب التوصيل' : 'المكتب غير متاح'}
               </button>
             </div>
           </div>
         </div>
 
-        {available ? (
+        {anyAvailable && available ? (
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-[#141518] text-white p-5">
             <div className="space-y-1">
               <div className="flex items-center gap-2 text-xs text-white/70">
@@ -181,8 +203,14 @@ export function DeliveryEstimatorSection({
                 {isOverride && <span className="text-[#D2A773]">· تعريفة مخصصة للبلدية</span>}
               </div>
               <p className="text-sm text-white/85">
-                المكتب: <span className="font-semibold text-white">{formatDzd(deskFee)}</span> · المنزل:{' '}
-                <span className="font-semibold text-white">{formatDzd(homeFee)}</span>
+                المكتب:{' '}
+                <span className="font-semibold text-white">
+                  {deskAvailable ? formatDzd(deskFee) : 'غير متاح'}
+                </span>{' '}
+                · المنزل:{' '}
+                <span className="font-semibold text-white">
+                  {homeAvailable ? formatDzd(homeFee) : 'غير متاح'}
+                </span>
               </p>
             </div>
             <div className="text-left">

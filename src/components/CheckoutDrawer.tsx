@@ -22,7 +22,7 @@ import type {
 import {
   formatDzd,
   getProductSizeStock,
-  isWilayaAvailableForOffice,
+  getWilayaDeliveryAvailability,
   resolveDeliveryFee,
 } from '../utils/delivery';
 
@@ -158,6 +158,20 @@ export function CheckoutDrawer({
   const effectiveOfficeId =
     activeOffices.find((o) => o.id === officeId)?.id || activeOffices[0]?.id || 'worldexpress';
 
+  const { anyAvailable, homeAvailable, deskAvailable } = getWilayaDeliveryAvailability(
+    selectedWilaya,
+    effectiveOfficeId
+  );
+
+  useEffect(() => {
+    if (!anyAvailable) return;
+    if (deliveryType === 'home' && !homeAvailable && deskAvailable) {
+      setDeliveryType('desk');
+    } else if (deliveryType === 'desk' && !deskAvailable && homeAvailable) {
+      setDeliveryType('home');
+    }
+  }, [anyAvailable, homeAvailable, deskAvailable, deliveryType]);
+
   const { fee: deliveryFee, isOverride, available: isDeliveryAvailable } = resolveDeliveryFee({
     wilaya: selectedWilaya,
     municipality: effectiveMunicipality,
@@ -204,9 +218,11 @@ export function CheckoutDrawer({
       scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    if (!isDeliveryAvailable) {
+    if (!anyAvailable || !isDeliveryAvailable) {
       setErrorMsg(
-        `عذراً، لا يوجد توصيل متاح إلى ولاية ${selectedWilaya?.nameAr || ''} عبر هذا المكتب حالياً`
+        anyAvailable
+          ? `عذراً، طريقة الاستلام (${deliveryType === 'home' ? 'للمنزل' : 'من المكتب'}) غير متاحة حالياً لولاية ${selectedWilaya?.nameAr || ''}`
+          : `عذراً، لا يوجد توصيل متاح إلى ولاية ${selectedWilaya?.nameAr || ''} عبر هذا المكتب حالياً`
       );
       scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
@@ -499,11 +515,15 @@ export function CheckoutDrawer({
                       className="w-full h-11 rounded-lg border border-black/15 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none"
                     >
                       {filteredWilayas.map((w) => {
-                        const isAvail = isWilayaAvailableForOffice(w, effectiveOfficeId);
+                        const avail = getWilayaDeliveryAvailability(w, effectiveOfficeId);
+                        let suffix = '';
+                        if (!avail.anyAvailable) suffix = ' — لا يوجد توصيل';
+                        else if (!avail.deskAvailable) suffix = ' — منزل فقط';
+                        else if (!avail.homeAvailable) suffix = ' — مكتب فقط';
                         return (
                           <option key={w.code} value={w.code}>
                             {w.code} — {w.nameAr} ({w.nameFr})
-                            {!isAvail ? ' — لا يوجد توصيل' : ''}
+                            {suffix}
                           </option>
                         );
                       })}
@@ -554,7 +574,7 @@ export function CheckoutDrawer({
 
                   <div className="space-y-1.5">
                     <span className="block text-xs font-semibold text-[#3C3E44]">طريقة الاستلام *</span>
-                    {!isDeliveryAvailable ? (
+                    {!anyAvailable ? (
                       <div className="rounded-xl border border-[#C53030]/30 bg-[#FDF2F2] px-3.5 py-3 text-xs font-semibold text-[#9B1C1C]">
                         عذراً، لا يوجد توصيل حالياً إلى ولاية {selectedWilaya?.nameAr} عبر هذا المكتب.
                         يرجى اختيار ولاية أخرى أو تجربة مكتب توصيل آخر.
@@ -564,9 +584,10 @@ export function CheckoutDrawer({
                         <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                           <button
                             type="button"
+                            disabled={!homeAvailable}
                             onClick={() => setDeliveryType('home')}
-                            className={`flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1.5 sm:gap-2 rounded-xl border p-3 sm:p-3.5 text-right transition-colors ${
-                              deliveryType === 'home'
+                            className={`flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1.5 sm:gap-2 rounded-xl border p-3 sm:p-3.5 text-right transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                              deliveryType === 'home' && homeAvailable
                                 ? 'border-[#141518] bg-[#141518] text-white'
                                 : 'border-black/14 bg-[#F9F9F7] text-[#141518] hover:border-black/30'
                             }`}
@@ -575,14 +596,17 @@ export function CheckoutDrawer({
                               <Home className="h-4 w-4 shrink-0" />
                               <span className="text-xs font-semibold">توصيل للمنزل</span>
                             </div>
-                            <span className="font-mono-num text-xs font-bold">{formatDzd(homeOptionFee)}</span>
+                            <span className="font-mono-num text-xs font-bold">
+                              {homeAvailable ? formatDzd(homeOptionFee) : 'غير متاح'}
+                            </span>
                           </button>
 
                           <button
                             type="button"
+                            disabled={!deskAvailable}
                             onClick={() => setDeliveryType('desk')}
-                            className={`flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1.5 sm:gap-2 rounded-xl border p-3 sm:p-3.5 text-right transition-colors ${
-                              deliveryType === 'desk'
+                            className={`flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1.5 sm:gap-2 rounded-xl border p-3 sm:p-3.5 text-right transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                              deliveryType === 'desk' && deskAvailable
                                 ? 'border-[#141518] bg-[#141518] text-white'
                                 : 'border-black/14 bg-[#F9F9F7] text-[#141518] hover:border-black/30'
                             }`}
@@ -591,9 +615,18 @@ export function CheckoutDrawer({
                               <Building2 className="h-4 w-4 shrink-0" />
                               <span className="text-xs font-semibold">استلام من المكتب</span>
                             </div>
-                            <span className="font-mono-num text-xs font-bold">{formatDzd(deskOptionFee)}</span>
+                            <span className="font-mono-num text-xs font-bold">
+                              {deskAvailable ? formatDzd(deskOptionFee) : 'غير متاح'}
+                            </span>
                           </button>
                         </div>
+                        {(!homeAvailable || !deskAvailable) && (
+                          <p className="text-[11px] text-[#946B3B] font-semibold">
+                            {!deskAvailable
+                              ? 'ملاحظة: خدمة الاستلام من المكتب غير متوفرة حالياً في هذه الولاية؛ يتوفر التوصيل للمنزل فقط.'
+                              : 'ملاحظة: التوصيل للمنزل غير متوفر حالياً في هذه الولاية؛ يتوفر الاستلام من المكتب فقط.'}
+                          </p>
+                        )}
                         {isOverride && (
                           <p className="text-xs text-[#946B3B]">
                             تم تطبيق تعريفة التوصيل المخصصة لبلدية {effectiveMunicipality}.

@@ -450,7 +450,7 @@ async function startServer() {
       });
     }
 
-    const { fee: deliveryFee, available: deliveryAvailable } = resolveDeliveryFee({
+    const { fee: deliveryFee, available: deliveryAvailable, anyAvailable } = resolveDeliveryFee({
       wilaya,
       municipality,
       officeId,
@@ -459,7 +459,9 @@ async function startServer() {
     });
     if (!deliveryAvailable) {
       res.status(400).json({
-        error: `عذراً، لا يوجد توصيل متاح إلى ولاية ${wilaya.nameAr} عبر مكتب ${office.name}`,
+        error: anyAvailable
+          ? `عذراً، خدمة ${deliveryType === 'home' ? 'التوصيل للمنزل' : 'الاستلام من المكتب'} غير متاحة حالياً في ولاية ${wilaya.nameAr} عبر مكتب ${office.name}`
+          : `عذراً، لا يوجد توصيل متاح إلى ولاية ${wilaya.nameAr} عبر مكتب ${office.name}`,
       });
       return;
     }
@@ -562,24 +564,43 @@ async function startServer() {
   });
 
   app.get('/api/ecotrack/status', async (req, res) => {
-    const decoded = await requireFirebaseAdmin(req, res);
-    if (!decoded) return;
-    res.setHeader('Cache-Control', 'no-store');
-    const status = await verifyEcoTrackConnection();
-    res.json(status);
+    try {
+      const decoded = await requireFirebaseAdmin(req, res);
+      if (!decoded) return;
+      res.setHeader('Cache-Control', 'no-store');
+      const status = await verifyEcoTrackConnection();
+      res.json(status);
+    } catch (err) {
+      console.error('[express /api/ecotrack/status] Unhandled error:', err);
+      res.status(500).json({
+        configured: false,
+        verified: false,
+        baseUrl: 'https://world-express.ecotrack.dz',
+        error: 'خطأ داخلي أثناء التحقق من World Express',
+      });
+    }
   });
 
   app.post('/api/ecotrack/create', async (req, res) => {
-    const decoded = await requireFirebaseAdmin(req, res);
-    if (!decoded) return;
-    const body = req.body as CreateEcoTrackParcelInput | undefined;
-    if (!body || typeof body !== 'object') {
-      res.status(400).json({ ok: false, error: 'بيانات الطلب غير صالحة' });
-      return;
+    try {
+      const decoded = await requireFirebaseAdmin(req, res);
+      if (!decoded) return;
+      const body = req.body as CreateEcoTrackParcelInput | undefined;
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ ok: false, error: 'بيانات الطلب غير صالحة' });
+        return;
+      }
+      const result = await createEcoTrackParcel(body);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(result.ok ? 200 : result.statusCode || 400).json(result);
+    } catch (err) {
+      console.error('[express /api/ecotrack/create] Unhandled error:', err);
+      res.status(500).json({
+        ok: false,
+        statusCode: 500,
+        error: 'خطأ داخلي أثناء إرسال الطلب إلى World Express',
+      });
     }
-    const result = await createEcoTrackParcel(body);
-    res.setHeader('Cache-Control', 'no-store');
-    res.status(result.ok ? 200 : result.statusCode || 400).json(result);
   });
 
   const isProd = process.env.NODE_ENV === 'production';

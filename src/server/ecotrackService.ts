@@ -70,10 +70,12 @@ export function resolveSafeEcoTrackBaseUrl(rawUrl?: string): string {
       parsed.password ||
       (parsed.port && parsed.port !== '443')
     ) {
+      console.warn('[ecotrackService] Rejected non-ecotrack base URL, falling back to default:', host);
       return DEFAULT_ECOTRACK_BASE_URL;
     }
     return `https://${host}`;
   } catch {
+    console.warn('[ecotrackService] Malformed ECOTRACK_BASE_URL, falling back to default');
     return DEFAULT_ECOTRACK_BASE_URL;
   }
 }
@@ -117,12 +119,23 @@ function cleanText(value: unknown, maxLen: number): string {
     .slice(0, maxLen);
 }
 
+function summarizeRawText(raw: string, maxLen = 280): string {
+  return raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
 function extractEcoTrackErrorMessage(
   data: Record<string, unknown> | null,
-  fallbackStatus: number
+  fallbackStatus: number,
+  rawTextSnippet = ''
 ): string {
   if (!data) {
-    return `فشل الاتصال بخادم World Express (HTTP ${fallbackStatus})`;
+    return rawTextSnippet
+      ? `فشل الاتصال بخادم World Express (HTTP ${fallbackStatus}): ${rawTextSnippet}`
+      : `فشل الاتصال بخادم World Express (HTTP ${fallbackStatus})`;
   }
   const directMsg =
     (typeof data.message === 'string' && data.message) ||
@@ -150,7 +163,7 @@ async function fetchRawWithTimeout(
   url: string,
   options: RequestInit,
   timeoutMs = 12000
-): Promise<{ status: number; ok: boolean; json: unknown }> {
+): Promise<{ status: number; ok: boolean; json: unknown; rawTextSnippet: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -167,7 +180,12 @@ async function fetchRawWithTimeout(
         parsed = null;
       }
     }
-    return { status: res.status, ok: res.ok, json: parsed };
+    return {
+      status: res.status,
+      ok: res.ok,
+      json: parsed,
+      rawTextSnippet: rawText ? summarizeRawText(rawText, 320) : '',
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -177,10 +195,15 @@ export async function verifyEcoTrackConnection(): Promise<EcoTrackStatusResult> 
   const baseUrl = getEcoTrackBaseUrl();
   const token = getEcoTrackToken();
   if (!token) {
+    console.warn('[ecotrackService] verifyEcoTrackConnection: ECOTRACK_API_TOKEN is missing');
     return { configured: false, verified: false, baseUrl };
   }
   try {
     const wilayas = await getCachedEcoTrackWilayas(baseUrl, token);
+    console.info('[ecotrackService] verifyEcoTrackConnection OK', {
+      baseUrl,
+      wilayasCount: wilayas.length,
+    });
     return {
       configured: true,
       verified: wilayas.length > 0,
@@ -188,6 +211,10 @@ export async function verifyEcoTrackConnection(): Promise<EcoTrackStatusResult> 
       baseUrl,
     };
   } catch (err) {
+    console.error('[ecotrackService] verifyEcoTrackConnection failed:', {
+      baseUrl,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return {
       configured: true,
       verified: false,
@@ -204,7 +231,8 @@ async function getCachedEcoTrackWilayas(
   if (wilayasCache && Date.now() < wilayasCache.expiresAt) {
     return wilayasCache.data;
   }
-  const res = await fetchRawWithTimeout(`${baseUrl}/api/v1/get/wilayas`, {
+  const url = `${baseUrl}/api/v1/get/wilayas`;
+  const res = await fetchRawWithTimeout(url, {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -212,6 +240,11 @@ async function getCachedEcoTrackWilayas(
     },
   });
   if (!res.ok || !Array.isArray(res.json)) {
+    console.error('[ecotrackService] get/wilayas failed', {
+      url,
+      status: res.status,
+      snippet: res.rawTextSnippet,
+    });
     throw new Error(`تعذر جلب قائمة الولايات من World Express (HTTP ${res.status})`);
   }
   const list = res.json as EcoTrackWilaya[];
@@ -231,17 +264,21 @@ async function getCachedEcoTrackCommunes(
   if (cached && Date.now() < cached.expiresAt) {
     return cached.data;
   }
-  const res = await fetchRawWithTimeout(
-    `${baseUrl}/api/v1/get/communes?wilaya_id=${wilayaId}`,
-    {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-      },
-    }
-  );
+  const url = `${baseUrl}/api/v1/get/communes?wilaya_id=${wilayaId}`;
+  const res = await fetchRawWithTimeout(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+    },
+  });
   if (!res.ok || !res.json) {
+    console.warn('[ecotrackService] get/communes non-OK or empty', {
+      url,
+      wilayaId,
+      status: res.status,
+      snippet: res.rawTextSnippet,
+    });
     return [];
   }
   const list = Array.isArray(res.json)
@@ -460,6 +497,7 @@ export async function createEcoTrackParcel(
   const baseUrl = getEcoTrackBaseUrl();
 
   if (!token) {
+    console.error('[ecotrackService] createEcoTrackParcel: missing ECOTRACK_API_TOKEN');
     return {
       ok: false,
       statusCode: 503,
@@ -487,6 +525,12 @@ export async function createEcoTrackParcel(
   const remark = cleanText(input.remark || '', 300);
 
   if (!reference || !customerName || customerPhone.length < 8 || !rawCommune) {
+    console.warn('[ecotrackService] Validation failed for parcel payload', {
+      hasReference: Boolean(reference),
+      hasCustomerName: Boolean(customerName),
+      phoneLen: customerPhone.length,
+      hasRawCommune: Boolean(rawCommune),
+    });
     return {
       ok: false,
       statusCode: 400,
@@ -495,6 +539,7 @@ export async function createEcoTrackParcel(
   }
 
   if (!Number.isInteger(wilayaNum) || wilayaNum < 1 || wilayaNum > 69) {
+    console.warn('[ecotrackService] Invalid wilayaNum:', input.wilayaCode);
     return {
       ok: false,
       statusCode: 400,
@@ -507,6 +552,7 @@ export async function createEcoTrackParcel(
     const wilayas = await getCachedEcoTrackWilayas(baseUrl, token);
     const matchedWilaya = wilayas.find((w) => Number(w.wilaya_id) === wilayaNum);
     if (!matchedWilaya) {
+      console.warn('[ecotrackService] Wilaya not supported by EcoTrack:', wilayaNum);
       return {
         ok: false,
         statusCode: 400,
@@ -521,6 +567,10 @@ export async function createEcoTrackParcel(
       stopDesk,
     });
     if (resolved.stopDeskMissingInWilaya) {
+      console.warn('[ecotrackService] Stop desk missing in wilaya:', {
+        wilayaNum,
+        wilayaName: matchedWilaya.wilaya_name,
+      });
       return {
         ok: false,
         statusCode: 400,
@@ -528,8 +578,12 @@ export async function createEcoTrackParcel(
       };
     }
     resolvedCommune = resolved.communeNom;
-  } catch {
-    // Proceed with rawCommune if directory lookup temporarily fails
+  } catch (err) {
+    console.warn('[ecotrackService] Directory resolution failed, falling back to rawCommune:', {
+      wilayaNum,
+      rawCommune,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 
   const fullAddress = rawAddress.includes(rawCommune)
@@ -555,8 +609,20 @@ export async function createEcoTrackParcel(
     can_open: canOpen,
   };
 
+  const createUrl = `${baseUrl}/api/v1/create/order`;
+  console.info('[ecotrackService] Sending create/order request', {
+    url: createUrl,
+    reference,
+    code_wilaya: wilayaNum,
+    commune: resolvedCommune,
+    stop_desk: stopDesk,
+    montant: amount,
+    quantite: quantity,
+    poids: weightKg,
+  });
+
   try {
-    const createRes = await fetchRawWithTimeout(`${baseUrl}/api/v1/create/order`, {
+    const createRes = await fetchRawWithTimeout(createUrl, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -579,17 +645,28 @@ export async function createEcoTrackParcel(
     const tracking = cleanText(trackingRaw, 64);
 
     if (!createRes.ok || dataObj?.success === false || !tracking) {
+      console.error('[ecotrackService] create/order rejected by World Express', {
+        url: createUrl,
+        httpStatus: createRes.status,
+        reference,
+        code_wilaya: wilayaNum,
+        commune: resolvedCommune,
+        stop_desk: stopDesk,
+        responseJson: dataObj,
+        rawTextSnippet: createRes.rawTextSnippet,
+      });
       return {
         ok: false,
         statusCode: createRes.status >= 400 ? createRes.status : 502,
-        error: extractEcoTrackErrorMessage(dataObj, createRes.status),
+        error: extractEcoTrackErrorMessage(dataObj, createRes.status, createRes.rawTextSnippet),
       };
     }
 
     let validated = false;
     if (input.autoValidate) {
       try {
-        const valRes = await fetchRawWithTimeout(`${baseUrl}/api/v1/validate/order`, {
+        const valUrl = `${baseUrl}/api/v1/validate/order`;
+        const valRes = await fetchRawWithTimeout(valUrl, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${token}`,
@@ -604,11 +681,27 @@ export async function createEcoTrackParcel(
             : null;
         if (valRes.ok && valObj?.success !== false) {
           validated = true;
+        } else {
+          console.warn('[ecotrackService] validate/order did not confirm immediately', {
+            tracking,
+            httpStatus: valRes.status,
+            snippet: valRes.rawTextSnippet,
+          });
         }
-      } catch {
-        // Non-fatal: parcel was created and returned tracking
+      } catch (valErr) {
+        console.warn('[ecotrackService] validate/order request failed (non-fatal):', {
+          tracking,
+          error: valErr instanceof Error ? valErr.message : String(valErr),
+        });
       }
     }
+
+    console.info('[ecotrackService] Parcel created successfully', {
+      reference,
+      tracking,
+      validated,
+      resolvedCommune,
+    });
 
     return {
       ok: true,
@@ -620,6 +713,12 @@ export async function createEcoTrackParcel(
     };
   } catch (err) {
     const isTimeout = err instanceof Error && err.name === 'AbortError';
+    console.error('[ecotrackService] Network/fetch exception during create/order:', {
+      url: createUrl,
+      reference,
+      isTimeout,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return {
       ok: false,
       statusCode: 504,
