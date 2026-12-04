@@ -2,9 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
-  Bell,
-  BellOff,
-  BellRing,
   Check,
   CheckCircle2,
   Database,
@@ -24,21 +21,9 @@ import {
   Trash2,
   Truck,
   Upload,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
-import { PWAInstallButton } from './PWAInstallButton';
-import {
-  getNotificationPermissionState,
-  getSavedSoundPreference,
-  playNewOrderChime,
-  requestAdminNotificationPermission,
-  saveSoundPreference,
-  showSystemOrderNotification,
-  unlockNotificationAudio,
-  type AdminNotificationPermission,
-} from '../utils/adminNotifications';
+import { AdminShortcutButton } from './AdminShortcutButton';
 import { useFirebase } from '../context/FirebaseContext';
 import {
   deleteOrdersFromFirestore,
@@ -86,6 +71,8 @@ interface AdminDashboardProps {
   wilayas: WilayaData[];
   municipalityOverrides: MunicipalityOverride[];
   socials: SocialChannel[];
+  isStandaloneAdmin?: boolean;
+  storefrontUrl?: string;
   onClose: () => void;
 }
 
@@ -193,6 +180,8 @@ export function AdminDashboard({
   wilayas,
   municipalityOverrides,
   socials,
+  isStandaloneAdmin = false,
+  storefrontUrl,
   onClose,
 }: AdminDashboardProps) {
   const {
@@ -221,27 +210,11 @@ export function AdminDashboard({
   const [exportingPdf, setExportingPdf] = useState(false);
   const [showExportDeleteConfirm, setShowExportDeleteConfirm] = useState(false);
 
-  // Notifications state
-  const [notifPermission, setNotifPermission] = useState<AdminNotificationPermission>(() =>
-    getNotificationPermissionState()
-  );
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => getSavedSoundPreference());
-  const [unreadOrdersCount, setUnreadOrdersCount] = useState(0);
-  const [latestNewOrderAlert, setLatestNewOrderAlert] = useState<Order | null>(null);
-  const knownOrderIdsRef = useRef<Set<string> | null>(null);
-  const soundEnabledRef = useRef(soundEnabled);
+  const canReturnToStore = !isStandaloneAdmin || Boolean(storefrontUrl);
 
   useEffect(() => {
-    soundEnabledRef.current = soundEnabled;
-  }, [soundEnabled]);
-
-  useEffect(() => {
-    if (unreadOrdersCount > 0) {
-      document.title = `(${unreadOrdersCount}) طلب جديد — إدارة باهي بوتيك`;
-    } else {
-      document.title = 'إدارة باهي بوتيك | لوحة التحكم';
-    }
-  }, [unreadOrdersCount]);
+    document.title = 'إدارة باهي بوتيك | لوحة التحكم';
+  }, []);
 
   // World Express (EcoTrack) state
   const [ecotrackStatus, setEcotrackStatus] = useState<{
@@ -358,44 +331,11 @@ export function AdminDashboard({
   useEffect(() => {
     if (!authReady || !isAdmin) {
       autoSyncedRef.current = false;
-      knownOrderIdsRef.current = null;
       return;
     }
 
     const unsubOrders = subscribeAdminOrders(
       (list) => {
-        if (knownOrderIdsRef.current === null) {
-          knownOrderIdsRef.current = new Set(list.map((o) => o.id));
-        } else {
-          const freshNewOrders = list.filter(
-            (o) => !knownOrderIdsRef.current!.has(o.id) && o.status === 'new'
-          );
-          for (const o of list) {
-            knownOrderIdsRef.current.add(o.id);
-          }
-          if (freshNewOrders.length > 0) {
-            const newest = freshNewOrders[0];
-            setUnreadOrdersCount((c) => c + freshNewOrders.length);
-            setLatestNewOrderAlert(newest);
-            setToastMsg(
-              freshNewOrders.length === 1
-                ? `طلب جديد من ${newest.customerName} (${formatDzd(newest.total)})`
-                : `وصلت ${freshNewOrders.length} طلبات جديدة`
-            );
-            if (soundEnabledRef.current) {
-              playNewOrderChime();
-            }
-            void showSystemOrderNotification({
-              title:
-                freshNewOrders.length === 1
-                  ? `طلب جديد في باهي بوتيك (${newest.orderNumber})`
-                  : `${freshNewOrders.length} طلبات جديدة في باهي بوتيك`,
-              body: `${newest.customerName} · ${newest.wilayaName} (${newest.municipality}) — ${formatDzd(newest.total)}`,
-              tag: `order-${newest.id}`,
-              url: '/admin',
-            });
-          }
-        }
         setOrders(list);
         setErrorBanner((prev) => (prev.includes('"path":"orders"') ? '' : prev));
       },
@@ -1515,15 +1455,20 @@ export function AdminDashboard({
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              <PWAInstallButton compact />
-              <button
-                type="button"
-                onClick={onClose}
-                className="inline-flex items-center gap-1 rounded-lg border border-black/12 px-3 py-1.5 text-xs font-semibold text-[#4A4C52] hover:bg-black/5"
-              >
-                <ArrowRight className="h-3.5 w-3.5" />
-                <span>المتجر</span>
-              </button>
+              <AdminShortcutButton
+                compact
+                onDownloaded={showToast}
+              />
+              {canReturnToStore && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="inline-flex items-center gap-1 rounded-lg border border-black/12 px-3 py-1.5 text-xs font-semibold text-[#4A4C52] hover:bg-black/5"
+                >
+                  <ArrowRight className="h-3.5 w-3.5" />
+                  <span>المتجر</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1568,23 +1513,25 @@ export function AdminDashboard({
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 pt-2">
+          <div className={canReturnToStore ? 'grid grid-cols-2 gap-3 pt-2' : 'pt-2'}>
             <button
               type="button"
               onClick={signOutUser}
-              className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#141518] text-white text-xs font-semibold hover:bg-[#272930]"
+              className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#141518] text-white text-xs font-semibold hover:bg-[#272930]"
             >
               <LogOut className="h-4 w-4" />
               <span>تبديل الحساب</span>
             </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-black/14 bg-white text-[#141518] text-xs font-semibold hover:bg-[#F6F6F4]"
-            >
-              <ArrowRight className="h-4 w-4" />
-              <span>العودة للمتجر</span>
-            </button>
+            {canReturnToStore && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-black/14 bg-white text-[#141518] text-xs font-semibold hover:bg-[#F6F6F4]"
+              >
+                <ArrowRight className="h-4 w-4" />
+                <span>العودة للمتجر</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -1611,7 +1558,10 @@ export function AdminDashboard({
           </div>
 
           <div className="flex items-center gap-1.5 lg:hidden shrink-0">
-            <PWAInstallButton compact />
+            <AdminShortcutButton
+              compact
+              onDownloaded={showToast}
+            />
             <button
               type="button"
               onClick={signOutUser}
@@ -1620,14 +1570,16 @@ export function AdminDashboard({
               <LogOut className="h-3.5 w-3.5" />
               <span>خروج</span>
             </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex items-center gap-1 rounded-lg border border-black/14 bg-white px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[#F6F6F4] whitespace-nowrap"
-            >
-              <X className="h-3.5 w-3.5" />
-              <span>المتجر</span>
-            </button>
+            {canReturnToStore && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex items-center gap-1 rounded-lg border border-black/14 bg-white px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[#F6F6F4] whitespace-nowrap"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>المتجر</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1696,7 +1648,9 @@ export function AdminDashboard({
         </nav>
 
         <div className="hidden lg:flex items-center gap-2">
-          <PWAInstallButton />
+          <AdminShortcutButton
+            onDownloaded={showToast}
+          />
           <button
             type="button"
             onClick={signOutUser}
@@ -1705,64 +1659,21 @@ export function AdminDashboard({
             <LogOut className="h-3.5 w-3.5" />
             <span>خروج</span>
           </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-black/14 bg-white px-3.5 py-2 text-xs font-semibold hover:bg-[#F6F6F4] whitespace-nowrap"
-          >
-            <X className="h-4 w-4" />
-            <span>العودة للمتجر</span>
-          </button>
+          {canReturnToStore && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-black/14 bg-white px-3.5 py-2 text-xs font-semibold hover:bg-[#F6F6F4] whitespace-nowrap"
+            >
+              <X className="h-4 w-4" />
+              <span>العودة للمتجر</span>
+            </button>
+          )}
         </div>
       </header>
 
       <main className="flex-1 p-3 sm:p-8">
         <div className="mx-auto max-w-[1280px] space-y-6">
-          {unreadOrdersCount > 0 && latestNewOrderAlert && (
-            <div className="rounded-xl bg-[#F2F7F4] border border-[#1E6F4E]/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-              <div className="flex items-center gap-2.5 text-xs sm:text-sm">
-                <BellRing className="h-5 w-5 text-[#1E6F4E] shrink-0 animate-bounce" />
-                <div>
-                  <p className="font-bold text-[#141518]">
-                    {unreadOrdersCount === 1
-                      ? `وصل طلب جديد الآن: ${latestNewOrderAlert.customerName}`
-                      : `وصلت ${unreadOrdersCount} طلبات جديدة — آخرها: ${latestNewOrderAlert.customerName}`}
-                  </p>
-                  <p className="text-xs text-[#4A4C52]">
-                    {latestNewOrderAlert.wilayaName} ({latestNewOrderAlert.municipality}) ·{' '}
-                    <span className="font-mono-num font-bold text-[#1E6F4E]">
-                      {formatDzd(latestNewOrderAlert.total)}
-                    </span>
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab('orders');
-                    setOrderFilter('new');
-                    setUnreadOrdersCount(0);
-                    setLatestNewOrderAlert(null);
-                  }}
-                  className="rounded-lg bg-[#1E6F4E] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#17573D] cursor-pointer"
-                >
-                  عرض الطلبات الجديدة
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUnreadOrdersCount(0);
-                    setLatestNewOrderAlert(null);
-                  }}
-                  aria-label="إغلاق التنبيه"
-                  className="rounded-lg p-1.5 text-[#4A4C52] hover:bg-black/5"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-          )}
 
           {errorBanner && (
             <div className="rounded-xl bg-[#FDF2F2] border border-[#C53030]/25 px-4 py-3 flex items-start justify-between gap-3 text-xs font-semibold text-[#9B1C1C]">
@@ -1842,84 +1753,6 @@ export function AdminDashboard({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
-                  <div className="inline-flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void (async () => {
-                          const perm = await requestAdminNotificationPermission();
-                          setNotifPermission(perm);
-                          if (perm === 'granted') {
-                            if (soundEnabled) playNewOrderChime();
-                            await showSystemOrderNotification({
-                              title: 'تم تفعيل إشعارات باهي بوتيك',
-                              body: 'ستصلك إشعارات فورية على هذا الجهاز عند تسجيل أي طلب جديد.',
-                              tag: 'bahi-notif-enabled',
-                              url: '/admin',
-                            });
-                            showToast('تم تفعيل إشعارات الطلبات الجديدة بنجاح');
-                          } else if (perm === 'denied') {
-                            showToast('الإشعارات محظورة من المتصفح، يرجى السماح بها من إعدادات الموقع');
-                          } else {
-                            if (soundEnabled) playNewOrderChime();
-                            showToast('تم تفعيل التنبيه الصوتي داخل لوحة الإدارة');
-                          }
-                        })();
-                      }}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                        notifPermission === 'granted'
-                          ? 'bg-[#F2F7F4] border-[#1E6F4E]/30 text-[#1E6F4E] hover:bg-[#E4F0E8]'
-                          : notifPermission === 'denied'
-                            ? 'bg-[#FDF2F2] border-[#C53030]/30 text-[#9B1C1C]'
-                            : 'bg-white border-black/12 text-[#141518] hover:bg-[#FAF9F7]'
-                      }`}
-                    >
-                      {notifPermission === 'granted' ? (
-                        <BellRing className="h-4 w-4 shrink-0" />
-                      ) : notifPermission === 'denied' ? (
-                        <BellOff className="h-4 w-4 shrink-0" />
-                      ) : (
-                        <Bell className="h-4 w-4 shrink-0" />
-                      )}
-                      <span>
-                        {notifPermission === 'granted'
-                          ? 'الإشعارات مفعّلة ✓'
-                          : notifPermission === 'denied'
-                            ? 'الإشعارات محظورة'
-                            : 'تفعيل الإشعارات'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        unlockNotificationAudio();
-                        const next = !soundEnabled;
-                        setSoundEnabled(next);
-                        saveSoundPreference(next);
-                        if (next) {
-                          playNewOrderChime();
-                          showToast('تم تفعيل صوت تنبيه الطلبات الجديدة');
-                        } else {
-                          showToast('تم كتم صوت التنبيه');
-                        }
-                      }}
-                      title={soundEnabled ? 'كتم صوت التنبيه' : 'تفعيل صوت التنبيه'}
-                      aria-label={soundEnabled ? 'كتم صوت التنبيه' : 'تفعيل صوت التنبيه'}
-                      className={`inline-flex items-center justify-center rounded-lg border p-2 transition-colors cursor-pointer ${
-                        soundEnabled
-                          ? 'bg-white border-black/12 text-[#141518] hover:bg-[#FAF9F7]'
-                          : 'bg-[#F4F4F1] border-black/10 text-[#64676E]'
-                      }`}
-                    >
-                      {soundEnabled ? (
-                        <Volume2 className="h-4 w-4" />
-                      ) : (
-                        <VolumeX className="h-4 w-4" />
-                      )}
-                    </button>
-                  </div>
-
                   <button
                     type="button"
                     onClick={() => setShowEcoTrackSettings((v) => !v)}

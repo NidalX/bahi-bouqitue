@@ -1,15 +1,29 @@
 import { createRoot } from 'react-dom/client';
-import { registerSW } from 'virtual:pwa-register';
-import App from './App.tsx';
-import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { AdminApp } from './apps/AdminApp';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  registerSW({ immediate: true });
+  void navigator.serviceWorker
+    .getRegistrations()
+    .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+    .catch(() => {});
+}
+
+const storefrontUrl = String(import.meta.env.VITE_STOREFRONT_URL || '').trim();
+
+function handleOpenStorefront() {
+  if (storefrontUrl) {
+    window.location.href = storefrontUrl;
+  }
 }
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
-    <App />
+    <AdminApp
+      isStandaloneAdmin
+      storefrontUrl={storefrontUrl || undefined}
+      onNavigateStore={handleOpenStorefront}
+    />
   </ErrorBoundary>
 );
