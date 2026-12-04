@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -29,15 +29,14 @@ import {
   deleteOrdersFromFirestore,
   deleteProductFromFirestore,
   isMigrationCompletedInFirestore,
+  loadAdminCollectionsOnce,
   migrateStoreJsonToFirebase,
   saveDeliveryConfigToFirestore,
   saveEcoTrackConfigInFirestore,
   saveOrderEcoTrackInfoInFirestore,
   saveProductToFirestore,
   saveSocialsToFirestore,
-  subscribeAdminAllCollections,
   subscribeAdminOrders,
-  syncMissingOrdersToFirestore,
   updateOrderStatusInFirestore,
   uploadProductImageWithFallback,
   type MigrationReport,
@@ -206,7 +205,11 @@ export function AdminDashboard({
 
   // Orders state
   const [orderFilter, setOrderFilter] = useState<OrderStatus | 'all'>('all');
+  const [ordersLimit, setOrdersLimit] = useState<number>(120);
+  const [refreshingData, setRefreshingData] = useState<boolean>(false);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
+  const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [showExportDeleteConfirm, setShowExportDeleteConfirm] = useState(false);
 
@@ -327,22 +330,15 @@ export function AdminDashboard({
 
   const autoSyncedRef = useRef(false);
 
-  // Attach Firestore Admin live listeners ONLY after authReady && isAdmin
-  useEffect(() => {
-    if (!authReady || !isAdmin) {
-      autoSyncedRef.current = false;
-      return;
-    }
-
-    const unsubOrders = subscribeAdminOrders(
-      (list) => {
-        setOrders(list);
-        setErrorBanner((prev) => (prev.includes('"path":"orders"') ? '' : prev));
-      },
-      (err) => setErrorBanner(err.message)
-    );
-
-    const unsubAll = subscribeAdminAllCollections((partial) => {
+  const applyCollectionsUpdate = useCallback(
+    (partial: {
+      products?: Product[];
+      offices?: DeliveryOffice[];
+      socials?: SocialChannel[];
+      wilayas?: WilayaData[];
+      municipalityOverrides?: MunicipalityOverride[];
+      settings?: StoreSettings | null;
+    }) => {
       if (partial.products) {
         setLocalProducts(partial.products);
       }
@@ -372,6 +368,43 @@ export function AdminDashboard({
           });
         }
       }
+    },
+    []
+  );
+
+  // Live orders listener ONLY (capped to ordersLimit to save Firestore reads)
+  useEffect(() => {
+    if (!authReady || !isAdmin) {
+      return;
+    }
+
+    const unsubOrders = subscribeAdminOrders(
+      (list) => {
+        setOrders(list);
+        setErrorBanner((prev) =>
+          prev.includes('"path":"orders"') || prev.includes('حد القراءة اليومي') ? '' : prev
+        );
+      },
+      (err) => setErrorBanner(err.message),
+      { limitCount: ordersLimit }
+    );
+
+    return () => {
+      unsubOrders();
+    };
+  }, [authReady, isAdmin, ordersLimit]);
+
+  // Cached one-time loads for catalog, delivery (69 wilayas), socials, and settings
+  useEffect(() => {
+    if (!authReady || !isAdmin) {
+      autoSyncedRef.current = false;
+      return;
+    }
+
+    void loadAdminCollectionsOnce({
+      forceRefresh: false,
+      onUpdate: applyCollectionsUpdate,
+      onError: (err) => setErrorBanner((prev) => prev || err.message),
     });
 
     (async () => {
@@ -429,7 +462,7 @@ export function AdminDashboard({
       }
     })();
 
-    // Automatically bootstrap Firestore (if needed) and sync any pre-migration orders from store.json
+    // Bootstrap Firestore ONLY once if initial migration hasn't run yet
     if (!autoSyncedRef.current && user) {
       autoSyncedRef.current = true;
       (async () => {
@@ -451,24 +484,33 @@ export function AdminDashboard({
               adminEmail: user.email || '',
               migrateImagesToStorage: false,
             });
+            await loadAdminCollectionsOnce({
+              forceRefresh: true,
+              onUpdate: applyCollectionsUpdate,
+            });
             showToast('تم تفعيل مزامنة Firestore واستيراد البيانات والطلبات تلقائياً');
-          } else {
-            const addedCount = await syncMissingOrdersToFirestore(payload.source.orders || []);
-            if (addedCount > 0) {
-              showToast(`تم جلب ${addedCount} طلبات جديدة تلقائياً`);
-            }
           }
         } catch {
           // Non-fatal; manual migration tab remains available
         }
       })();
     }
+  }, [authReady, isAdmin, user, getAuthToken, applyCollectionsUpdate]);
 
-    return () => {
-      unsubOrders();
-      unsubAll();
-    };
-  }, [authReady, isAdmin, user, getAuthToken]);
+  const handleManualRefreshData = async () => {
+    setRefreshingData(true);
+    setErrorBanner('');
+    try {
+      await loadAdminCollectionsOnce({
+        forceRefresh: true,
+        onUpdate: applyCollectionsUpdate,
+        onError: (err) => setErrorBanner(err.message),
+      });
+      showToast('تم تحديث بيانات المتجر والتوصيل من Firestore');
+    } finally {
+      setRefreshingData(false);
+    }
+  };
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -552,6 +594,46 @@ export function AdminDashboard({
     }
   };
 
+  const handleDeleteSingleOrder = async (ord: Order) => {
+    if (deletingOrderId) return;
+    setDeletingOrderId(ord.id);
+    setErrorBanner('');
+    try {
+      await deleteOrdersFromFirestore([ord.id]);
+      try {
+        const token = await getAuthToken();
+        if (token) {
+          await fetch('/api/admin/orders', {
+            method: 'DELETE',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ orderIds: [ord.id] }),
+          });
+        }
+      } catch {
+        // Ignore Express mirror error when running offline or statically
+      }
+      setOrders((prev) => prev.filter((o) => o.id !== ord.id));
+      setConfirmDeleteOrderId((prev) => (prev === ord.id ? null : prev));
+      showToast(`تم حذف الطلب ${ord.orderNumber} بنجاح`);
+    } catch (err) {
+      let message = err instanceof Error ? err.message : 'تعذر حذف الطلب';
+      try {
+        const parsed = JSON.parse(message) as { error?: string; path?: string };
+        if (parsed?.error) {
+          message = `تعذر حذف الطلب (${parsed.path || 'orders'}): ${parsed.error}`;
+        }
+      } catch {
+        // Keep plain message
+      }
+      setErrorBanner(message);
+    } finally {
+      setDeletingOrderId(null);
+    }
+  };
+
   const refreshEcoTrackStatus = async () => {
     setEcotrackStatus((prev) => ({ ...prev, loading: true, statusError: undefined }));
     try {
@@ -615,6 +697,13 @@ export function AdminDashboard({
     try {
       const saved = await saveEcoTrackConfigInFirestore(ecotrackConfig, storeSettings);
       setEcotrackConfig(saved);
+      setStoreSettings((prev) => ({
+        storeName: prev?.storeName || 'باهي بوتيك · Bahi Boutique',
+        migrationCompleted: Boolean(prev?.migrationCompleted),
+        ...(prev?.migratedAt ? { migratedAt: prev.migratedAt } : {}),
+        ...(prev?.migrationCounts ? { migrationCounts: prev.migrationCounts } : {}),
+        ecotrackConfig: saved,
+      }));
       showToast('تم حفظ إعدادات طرود World Express في Firestore');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'تعذر حفظ إعدادات World Express');
@@ -975,9 +1064,11 @@ export function AdminDashboard({
         },
         published: newProduct.published,
       };
-      await saveProductToFirestore(productToSave);
+      const saved = await saveProductToFirestore(productToSave);
+      setLocalProducts((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
       try {
         localStorage.removeItem('bahi_boutique_products_v1');
+        localStorage.removeItem('bahi_boutique_catalog_cache_v2');
       } catch {
         // Ignore storage error
       }
@@ -1012,7 +1103,7 @@ export function AdminDashboard({
         ? computeTotalStockFromColorStocks(prod.colorStocks!, cleanColors)
         : prod.stock;
 
-      await saveProductToFirestore({
+      const saved = await saveProductToFirestore({
         ...prod,
         galleryImages: (prod.galleryImages || []).filter((u) => u && u !== prod.image).slice(0, 8),
         colors: cleanColors,
@@ -1026,8 +1117,10 @@ export function AdminDashboard({
         },
         published: prod.published !== false,
       });
+      setLocalProducts((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
       try {
         localStorage.removeItem('bahi_boutique_products_v1');
+        localStorage.removeItem('bahi_boutique_catalog_cache_v2');
       } catch {
         // Ignore storage error
       }
@@ -1040,8 +1133,10 @@ export function AdminDashboard({
   const handleDeleteProduct = async (id: string) => {
     try {
       await deleteProductFromFirestore(id);
+      setLocalProducts((prev) => prev.filter((p) => p.id !== id));
       try {
         localStorage.removeItem('bahi_boutique_products_v1');
+        localStorage.removeItem('bahi_boutique_catalog_cache_v2');
       } catch {
         // Ignore storage error
       }
@@ -1373,6 +1468,11 @@ export function AdminDashboard({
     try {
       await saveSocialsToFirestore(localSocials, persistedSocialIds);
       setPersistedSocialIds(localSocials.map((s) => s.id));
+      try {
+        localStorage.removeItem('bahi_boutique_catalog_cache_v2');
+      } catch {
+        // Ignore storage error
+      }
       showToast('تم حفظ قنوات التواصل ومواقع السوشيال ميديا في Firestore');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'تعذر حفظ روابط التواصل');
@@ -1418,6 +1518,7 @@ export function AdminDashboard({
       });
       setMigrationReport(report);
       setMigrationProgress('');
+      await loadAdminCollectionsOnce({ forceRefresh: true, onUpdate: applyCollectionsUpdate });
       showToast('تم ترحيل جميع البيانات والتحقق من تطابق السجلات بنجاح');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'حدث خطأ أثناء ترحيل البيانات';
@@ -1558,6 +1659,15 @@ export function AdminDashboard({
           </div>
 
           <div className="flex items-center gap-1.5 lg:hidden shrink-0">
+            <button
+              type="button"
+              onClick={handleManualRefreshData}
+              disabled={refreshingData}
+              title="تحديث البيانات من Firestore"
+              className="inline-flex items-center justify-center rounded-lg border border-black/14 bg-white p-1.5 text-[#141518] hover:bg-[#F6F6F4] disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshingData ? 'animate-spin' : ''}`} />
+            </button>
             <AdminShortcutButton
               compact
               onDownloaded={showToast}
@@ -1648,6 +1758,16 @@ export function AdminDashboard({
         </nav>
 
         <div className="hidden lg:flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleManualRefreshData}
+            disabled={refreshingData}
+            title="مزامنة وتحديث البيانات من Firestore"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-black/14 bg-white px-3 py-2 text-xs font-semibold text-[#141518] hover:bg-[#F6F6F4] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshingData ? 'animate-spin' : ''}`} />
+            <span>{refreshingData ? 'جاري التحديث...' : 'تحديث'}</span>
+          </button>
           <AdminShortcutButton
             onDownloaded={showToast}
           />
@@ -2108,6 +2228,39 @@ export function AdminDashboard({
                                 </button>
                               )
                             )}
+
+                            {confirmDeleteOrderId === ord.id ? (
+                              <div className="flex items-center gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  disabled={deletingOrderId === ord.id}
+                                  onClick={() => handleDeleteSingleOrder(ord)}
+                                  className="flex-1 h-9 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#9B1C1C] text-white text-xs font-bold hover:bg-[#7F1D1D] disabled:opacity-55 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  <span>
+                                    {deletingOrderId === ord.id ? 'جاري الحذف...' : 'تأكيد الحذف'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingOrderId === ord.id}
+                                  onClick={() => setConfirmDeleteOrderId(null)}
+                                  className="h-9 px-3 rounded-lg border border-black/14 bg-white text-xs font-semibold text-[#4A4C52] hover:bg-[#F6F6F4] cursor-pointer"
+                                >
+                                  إلغاء
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteOrderId(ord.id)}
+                                className="w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#C53030]/25 bg-[#FDF2F2] text-xs font-semibold text-[#9B1C1C] hover:bg-[#FDE8E8] cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>حذف الطلب</span>
+                              </button>
+                            )}
                           </div>
                         </div>
                       ))}
@@ -2226,6 +2379,39 @@ export function AdminDashboard({
                                       </button>
                                     )
                                   )}
+
+                                  {confirmDeleteOrderId === ord.id ? (
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={deletingOrderId === ord.id}
+                                        onClick={() => handleDeleteSingleOrder(ord)}
+                                        className="inline-flex items-center gap-1 rounded-md bg-[#9B1C1C] px-2 py-1 text-[11px] font-bold text-white hover:bg-[#7F1D1D] disabled:opacity-55 whitespace-nowrap cursor-pointer"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                        <span>
+                                          {deletingOrderId === ord.id ? 'جاري...' : 'تأكيد الحذف'}
+                                        </span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={deletingOrderId === ord.id}
+                                        onClick={() => setConfirmDeleteOrderId(null)}
+                                        className="rounded-md border border-black/14 bg-white px-2 py-1 text-[11px] font-semibold text-[#4A4C52] hover:bg-[#F6F6F4] cursor-pointer"
+                                      >
+                                        إلغاء
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteOrderId(ord.id)}
+                                      className="inline-flex items-center gap-1 rounded-md border border-[#C53030]/25 bg-[#FDF2F2] px-2.5 py-1 text-[11px] font-semibold text-[#9B1C1C] hover:bg-[#FDE8E8] whitespace-nowrap cursor-pointer"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      <span>حذف الطلب</span>
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -2236,6 +2422,18 @@ export function AdminDashboard({
                   </>
                 )}
               </div>
+
+              {orders.length >= ordersLimit && ordersLimit < 1000 && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setOrdersLimit((prev) => Math.min(1000, prev + 200))}
+                    className="inline-flex items-center gap-2 rounded-lg border border-black/14 bg-white px-4 py-2 text-xs font-semibold text-[#141518] hover:bg-[#F6F6F4] cursor-pointer"
+                  >
+                    <span>عرض طلبات أقدم (الحالي: أحدث {ordersLimit} طلب)</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

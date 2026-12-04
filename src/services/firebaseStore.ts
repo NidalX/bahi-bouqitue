@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -269,25 +270,259 @@ export function subscribePublicStoreData(
   };
 }
 
+const ADMIN_CACHE_KEY = 'bahi_admin_collections_cache_v1';
+const ADMIN_CATALOG_TTL_MS = 5 * 60 * 1000;
+const ADMIN_DELIVERY_TTL_MS = 6 * 60 * 60 * 1000;
+
+interface AdminCollectionsCache {
+  products?: Product[];
+  socials?: SocialChannel[];
+  settings?: StoreSettings | null;
+  catalogCachedAt?: number;
+  offices?: DeliveryOffice[];
+  wilayas?: WilayaData[];
+  municipalityOverrides?: MunicipalityOverride[];
+  deliveryCachedAt?: number;
+}
+
+function readAdminCache(): AdminCollectionsCache {
+  try {
+    const raw = localStorage.getItem(ADMIN_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as AdminCollectionsCache;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeAdminCachePatch(patch: Partial<AdminCollectionsCache>): void {
+  try {
+    const next: AdminCollectionsCache = { ...readAdminCache(), ...patch };
+    const serialized = JSON.stringify(next);
+    if (serialized.length <= 3_000_000) {
+      localStorage.setItem(ADMIN_CACHE_KEY, serialized);
+    } else {
+      const compact: AdminCollectionsCache = {
+        ...next,
+        products: next.products?.slice(0, 24),
+      };
+      localStorage.setItem(ADMIN_CACHE_KEY, JSON.stringify(compact));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function isQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /429|quota|resource[-_ ]exhausted/i.test(msg);
+}
+
+function formatAdminFirestoreError(err: unknown, fallbackMessage: string): Error {
+  if (isQuotaError(err)) {
+    return new Error(
+      'تم بلوغ حد القراءة اليومي المجاني في Firestore لهذا اليوم. يتم عرض البيانات المحفوظة مؤقتاً، وستُستأنف القراءة تلقائياً عند تجدد الحصة غداً.'
+    );
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return new Error(msg || fallbackMessage);
+}
+
 export function subscribeAdminOrders(
   onUpdate: (orders: Order[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  options?: { limitCount?: number }
 ): Unsubscribe {
+  const limitCount = Math.max(10, Math.min(1000, options?.limitCount ?? 120));
   return onSnapshot(
-    query(collection(db, 'orders'), orderBy('createdAt', 'desc')),
+    query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(limitCount)),
     (snap) => {
       onUpdate(snap.docs.map((d) => ({ ...(d.data() as Order), id: d.id })));
     },
     (err) => {
+      if (onError) {
+        onError(formatAdminFirestoreError(err, 'تعذر جلب الطلبات من Firestore'));
+        return;
+      }
       try {
         handleFirestoreError(err, OperationType.LIST, 'orders');
-      } catch (wrapped) {
-        if (onError && wrapped instanceof Error) {
-          onError(wrapped);
-        }
+      } catch {
+        // Non-fatal if no error callback
       }
     }
   );
+}
+
+export async function loadAdminCollectionsOnce(params: {
+  forceRefresh?: boolean;
+  onUpdate: (partial: {
+    products?: Product[];
+    offices?: DeliveryOffice[];
+    socials?: SocialChannel[];
+    wilayas?: WilayaData[];
+    municipalityOverrides?: MunicipalityOverride[];
+    settings?: StoreSettings | null;
+  }) => void;
+  onError?: (err: Error) => void;
+}): Promise<void> {
+  const { forceRefresh = false, onUpdate, onError } = params;
+  const cached = readAdminCache();
+  const now = Date.now();
+
+  const cachedPartial: {
+    products?: Product[];
+    offices?: DeliveryOffice[];
+    socials?: SocialChannel[];
+    wilayas?: WilayaData[];
+    municipalityOverrides?: MunicipalityOverride[];
+    settings?: StoreSettings | null;
+  } = {};
+
+  if (Array.isArray(cached.products) && cached.products.length > 0) {
+    cachedPartial.products = cached.products;
+  }
+  if (Array.isArray(cached.socials) && cached.socials.length > 0) {
+    cachedPartial.socials = cached.socials;
+  }
+  if (cached.settings !== undefined) {
+    cachedPartial.settings = cached.settings;
+  }
+  if (Array.isArray(cached.offices) && cached.offices.length > 0) {
+    cachedPartial.offices = cached.offices;
+  }
+  if (Array.isArray(cached.wilayas) && cached.wilayas.length > 0) {
+    cachedPartial.wilayas = cached.wilayas;
+  }
+  if (Array.isArray(cached.municipalityOverrides)) {
+    cachedPartial.municipalityOverrides = cached.municipalityOverrides;
+  }
+
+  if (Object.keys(cachedPartial).length > 0) {
+    onUpdate(cachedPartial);
+  }
+
+  const catalogFresh =
+    !forceRefresh &&
+    Boolean(cached.catalogCachedAt && now - cached.catalogCachedAt < ADMIN_CATALOG_TTL_MS) &&
+    Array.isArray(cached.products);
+
+  const deliveryFresh =
+    !forceRefresh &&
+    Boolean(cached.deliveryCachedAt && now - cached.deliveryCachedAt < ADMIN_DELIVERY_TTL_MS) &&
+    Array.isArray(cached.wilayas) &&
+    cached.wilayas.length > 0;
+
+  if (catalogFresh && deliveryFresh) {
+    return;
+  }
+
+  let quotaHit = false;
+  let firstError: unknown = null;
+
+  if (!catalogFresh) {
+    const [prodRes, socRes, setRes] = await Promise.allSettled([
+      getDocs(collection(db, 'products')),
+      getDocs(collection(db, 'socials')),
+      getDoc(doc(db, 'settings', 'store')),
+    ]);
+
+    const patch: Partial<AdminCollectionsCache> = {};
+    const liveUpdate: {
+      products?: Product[];
+      socials?: SocialChannel[];
+      settings?: StoreSettings | null;
+    } = {};
+
+    if (prodRes.status === 'fulfilled') {
+      const products = sortProductsNewestFirst(prodRes.value.docs.map((d) => d.data() as Product));
+      liveUpdate.products = products;
+      patch.products = products;
+    } else {
+      if (isQuotaError(prodRes.reason)) quotaHit = true;
+      if (!firstError) firstError = prodRes.reason;
+    }
+
+    if (socRes.status === 'fulfilled') {
+      const socials = socRes.value.docs.map((d) => d.data() as SocialChannel);
+      liveUpdate.socials = socials;
+      patch.socials = socials;
+    } else {
+      if (isQuotaError(socRes.reason)) quotaHit = true;
+      if (!firstError) firstError = socRes.reason;
+    }
+
+    if (setRes.status === 'fulfilled') {
+      const settings = setRes.value.exists() ? (setRes.value.data() as StoreSettings) : null;
+      liveUpdate.settings = settings;
+      patch.settings = settings;
+    } else {
+      if (isQuotaError(setRes.reason)) quotaHit = true;
+      if (!firstError) firstError = setRes.reason;
+    }
+
+    if (Object.keys(liveUpdate).length > 0) {
+      patch.catalogCachedAt = Date.now();
+      writeAdminCachePatch(patch);
+      onUpdate(liveUpdate);
+    }
+  }
+
+  if (!deliveryFresh && !quotaHit) {
+    const [offRes, wilRes, ovRes] = await Promise.allSettled([
+      getDocs(collection(db, 'deliveryOffices')),
+      getDocs(collection(db, 'wilayas')),
+      getDocs(collection(db, 'municipalityOverrides')),
+    ]);
+
+    const patch: Partial<AdminCollectionsCache> = {};
+    const liveUpdate: {
+      offices?: DeliveryOffice[];
+      wilayas?: WilayaData[];
+      municipalityOverrides?: MunicipalityOverride[];
+    } = {};
+
+    if (offRes.status === 'fulfilled') {
+      const offices = offRes.value.docs.map((d) => d.data() as DeliveryOffice);
+      liveUpdate.offices = offices;
+      patch.offices = offices;
+    } else {
+      if (isQuotaError(offRes.reason)) quotaHit = true;
+      if (!firstError) firstError = offRes.reason;
+    }
+
+    if (wilRes.status === 'fulfilled') {
+      const wilayas = wilRes.value.docs
+        .map((d) => d.data() as WilayaData)
+        .sort((a, b) => a.code.localeCompare(b.code));
+      liveUpdate.wilayas = wilayas;
+      patch.wilayas = wilayas;
+    } else {
+      if (isQuotaError(wilRes.reason)) quotaHit = true;
+      if (!firstError) firstError = wilRes.reason;
+    }
+
+    if (ovRes.status === 'fulfilled') {
+      const municipalityOverrides = ovRes.value.docs.map((d) => d.data() as MunicipalityOverride);
+      liveUpdate.municipalityOverrides = municipalityOverrides;
+      patch.municipalityOverrides = municipalityOverrides;
+    } else {
+      if (isQuotaError(ovRes.reason)) quotaHit = true;
+      if (!firstError) firstError = ovRes.reason;
+    }
+
+    if (Object.keys(liveUpdate).length > 0) {
+      if (liveUpdate.wilayas && liveUpdate.wilayas.length > 0) {
+        patch.deliveryCachedAt = Date.now();
+      }
+      writeAdminCachePatch(patch);
+      onUpdate(liveUpdate);
+    }
+  }
+
+  if (firstError && onError) {
+    onError(formatAdminFirestoreError(firstError, 'تعذر تحميل بعض بيانات المتجر من Firestore'));
+  }
 }
 
 export function subscribeAdminAllCollections(
@@ -645,6 +880,10 @@ export async function updateOrderStatusInFirestore(
       });
     });
 
+    if (stockDelta !== 'unchanged') {
+      writeAdminCachePatch({ catalogCachedAt: 0 });
+    }
+
     return { stockDelta };
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
@@ -656,6 +895,13 @@ export async function saveProductToFirestore(prod: Product): Promise<Product> {
   const path = `products/${clean.id}`;
   try {
     await setDoc(doc(db, 'products', clean.id), clean);
+    const cached = readAdminCache();
+    const existing = Array.isArray(cached.products) ? cached.products : [];
+    const updatedList = sortProductsNewestFirst([
+      clean,
+      ...existing.filter((p) => p.id !== clean.id),
+    ]);
+    writeAdminCachePatch({ products: updatedList, catalogCachedAt: Date.now() });
     return clean;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -667,6 +913,13 @@ export async function deleteProductFromFirestore(productId: string): Promise<voi
   const path = `products/${safeId}`;
   try {
     await deleteDoc(doc(db, 'products', safeId));
+    const cached = readAdminCache();
+    if (Array.isArray(cached.products)) {
+      writeAdminCachePatch({
+        products: cached.products.filter((p) => p.id !== safeId),
+        catalogCachedAt: Date.now(),
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -769,6 +1022,12 @@ export async function saveDeliveryConfigToFirestore(params: {
       }
       await batch.commit();
     }
+    writeAdminCachePatch({
+      offices,
+      wilayas,
+      municipalityOverrides,
+      deliveryCachedAt: Date.now(),
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'wilayas');
   }
@@ -798,6 +1057,7 @@ export async function saveSocialsToFirestore(
       });
     }
     await batch.commit();
+    writeAdminCachePatch({ socials, catalogCachedAt: Date.now() });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'socials');
   }
@@ -1089,6 +1349,7 @@ export async function saveEcoTrackConfigInFirestore(
 
   try {
     await setDoc(doc(db, 'settings', 'store'), payload);
+    writeAdminCachePatch({ settings: payload, catalogCachedAt: Date.now() });
     return cleanConfig;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'settings/store');
