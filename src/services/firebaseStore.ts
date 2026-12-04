@@ -473,7 +473,7 @@ export async function createOrderInFirestore(order: Order): Promise<Order> {
   const id = sanitizeId(order.id);
   const normalizedPhone = normalizeAlgerianPhone(order.customerPhone);
   if (!isValidAlgerianMobile(normalizedPhone)) {
-    throw new Error('يرجى إدخال رقم هاتف جزائري صحيح مكون من 10 أرقام يبدأ بـ 05 أو 06 أو 07');
+    throw new Error('يرجى إدخال رقم هاتف صحيح');
   }
   const subtotal = Math.max(0, Math.round(order.subtotal));
   const deliveryFee = Math.max(0, Math.round(order.deliveryFee));
