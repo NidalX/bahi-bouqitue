@@ -14,9 +14,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import {
-  OperationType,
   db,
-  handleFirestoreError,
   setAuthUserContext,
 } from '../firebase';
 import { auth, googleProvider } from '../firebaseAdminClient';
@@ -68,17 +66,20 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      let adminAllowed = false;
+      const normalizedEmail = (nextUser.email || '').trim().toLowerCase();
+      const isBootstrappedOwner =
+        nextUser.emailVerified &&
+        (normalizedEmail === 'mohnidal05@gmail.com' ||
+          normalizedEmail === 'bahiisd798@gmail.com');
+
+      let adminAllowed = isBootstrappedOwner;
 
       if (nextUser.emailVerified) {
-        const adminDocPath = `admins/${nextUser.uid}`;
         try {
           const snap = await getDoc(doc(db, 'admins', nextUser.uid));
           if (snap.exists()) {
-            adminAllowed = snap.data()?.role === 'admin';
-          } else {
-            // Firestore rules allow `get` on admins/{uid} ONLY when `isAdmin()` is true.
-            // If the owner email signed in before admins/{uid} existed, auto-provision the doc.
+            adminAllowed = adminAllowed || snap.data()?.role === 'admin';
+          } else if (isBootstrappedOwner) {
             adminAllowed = true;
             if (nextUser.email) {
               void setDoc(doc(db, 'admins', nextUser.uid), {
@@ -89,11 +90,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
             }
           }
         } catch (err) {
-          // Non-admins get permission-denied reading admins/{uid}; treat cleanly as non-admin
-          if (err instanceof Error && !err.message.toLowerCase().includes('permission')) {
-            handleFirestoreError(err, OperationType.GET, adminDocPath);
+          const msg = err instanceof Error ? err.message.toLowerCase() : '';
+          if (msg.includes('permission') && !isBootstrappedOwner) {
+            adminAllowed = false;
           }
-          adminAllowed = false;
         }
       }
 
