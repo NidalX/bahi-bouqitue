@@ -221,7 +221,7 @@ export function CheckoutDrawer({
 
     const normalizedPhone = normalizeAlgerianPhone(customerPhone);
     if (!isValidAlgerianMobile(normalizedPhone)) {
-      setErrorMsg('يرجى إدخال رقم هاتف جزائري صحيح مكون من 10 أرقام يبدأ بـ 05 أو 06 أو 07');
+      setErrorMsg('يرجى إدخال رقم هاتف صحيح');
       scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
