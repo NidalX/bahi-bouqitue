@@ -417,7 +417,7 @@ async function startServer() {
     }
 
     if (!/^0[567][0-9]{8}$/.test(customerPhone)) {
-      res.status(400).json({ error: 'يرجى إدخال رقم هاتف صحيح' });
+      res.status(400).json({ error: 'يرجى إدخال رقم هاتف جزائري صحيح مكون من 10 أرقام يبدأ بـ 05 أو 06 أو 07' });
       return;
     }
 

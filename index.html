@@ -17,6 +17,20 @@
     <meta property="og:locale" content="ar_DZ" />
     <meta property="og:site_name" content="باهي بوتيك | Bahi Boutique" />
     <meta name="theme-color" content="#141518" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="باهي إدارة" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="apple-touch-icon" href="/icons/admin-192.png" />
+    <script>
+      // Attach the admin-only install manifest before the React app starts.
+      if (window.location.pathname.toLowerCase().startsWith('/admin')) {
+        const adminManifest = document.createElement('link');
+        adminManifest.rel = 'manifest';
+        adminManifest.href = '/admin.webmanifest';
+        document.head.appendChild(adminManifest);
+      }
+    </script>
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
