@@ -475,7 +475,7 @@ export function StorefrontApp() {
 
     const normalizedPhone = normalizeAlgerianPhone(payload.customerPhone);
     if (!isValidAlgerianMobile(normalizedPhone)) {
-      throw new Error('يرجى إدخال رقم هاتف جزائري صحيح مكون من 10 أرقام يبدأ بـ 05 أو 06 أو 07');
+      throw new Error('يرجى إدخال رقم هاتف صحيح');
     }
 
     const wilaya = store.wilayas.find((w) => w.code === payload.wilayaCode);
