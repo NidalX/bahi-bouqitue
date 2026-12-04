@@ -51,6 +51,15 @@ interface FirebaseAppletConfig {
 }
 
 function loadFirebaseProjectId(): string | null {
+  const fromEnv = (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    ''
+  )
+    .trim()
+    .replace(/^["']|["']$/g, '');
+  if (fromEnv) return fromEnv;
+
   try {
     if (!fs.existsSync(FIREBASE_CONFIG_FILE)) return null;
     const raw = fs.readFileSync(FIREBASE_CONFIG_FILE, 'utf-8');

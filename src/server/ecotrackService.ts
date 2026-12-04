@@ -24,6 +24,7 @@ export interface EcoTrackStatusResult {
   verified?: boolean;
   wilayasCount?: number;
   baseUrl: string;
+  runtime?: 'vercel' | 'node';
   error?: string;
 }
 
@@ -90,17 +91,48 @@ function readCleanEnv(...keys: string[]): string {
         .trim();
     }
   }
+  const wantedLower = new Set(keys.map((k) => k.toLowerCase()));
+  for (const [envKey, envVal] of Object.entries(process.env)) {
+    if (
+      wantedLower.has(envKey.toLowerCase()) &&
+      typeof envVal === 'string' &&
+      envVal.trim().length > 0
+    ) {
+      return envVal
+        .trim()
+        .replace(/^["']|["']$/g, '')
+        .trim();
+    }
+  }
   return '';
 }
 
 function getEcoTrackToken(): string {
-  return readCleanEnv('ECOTRACK_API_TOKEN', 'ECOTRACK_TOKEN', 'WORLD_EXPRESS_TOKEN');
+  return readCleanEnv(
+    'ECOTRACK_API_TOKEN',
+    'ECOTRACK_TOKEN',
+    'ECOTRACK_API_KEY',
+    'ECOTRACK_KEY',
+    'WORLD_EXPRESS_API_TOKEN',
+    'WORLD_EXPRESS_TOKEN',
+    'WORLD_EXPRESS_API_KEY'
+  );
 }
 
 function getEcoTrackBaseUrl(): string {
   return resolveSafeEcoTrackBaseUrl(
-    readCleanEnv('ECOTRACK_BASE_URL', 'ECOTRACK_URL', 'WORLD_EXPRESS_BASE_URL')
+    readCleanEnv(
+      'ECOTRACK_BASE_URL',
+      'ECOTRACK_URL',
+      'ECOTRACK_API_URL',
+      'WORLD_EXPRESS_BASE_URL',
+      'WORLD_EXPRESS_URL'
+    )
   );
+}
+
+function detectRuntime(): 'vercel' | 'node' {
+  return process.env.VERCEL ? 'vercel' : 'node';
 }
 
 export function getEcoTrackServerStatus(): EcoTrackStatusResult {
@@ -109,6 +141,7 @@ export function getEcoTrackServerStatus(): EcoTrackStatusResult {
   return {
     configured: Boolean(token),
     baseUrl,
+    runtime: detectRuntime(),
   };
 }
 
@@ -194,14 +227,18 @@ async function fetchRawWithTimeout(
 export async function verifyEcoTrackConnection(): Promise<EcoTrackStatusResult> {
   const baseUrl = getEcoTrackBaseUrl();
   const token = getEcoTrackToken();
+  const runtime = detectRuntime();
   if (!token) {
-    console.warn('[ecotrackService] verifyEcoTrackConnection: ECOTRACK_API_TOKEN is missing');
-    return { configured: false, verified: false, baseUrl };
+    console.warn('[ecotrackService] verifyEcoTrackConnection: ECOTRACK_API_TOKEN is missing', {
+      runtime,
+    });
+    return { configured: false, verified: false, baseUrl, runtime };
   }
   try {
     const wilayas = await getCachedEcoTrackWilayas(baseUrl, token);
     console.info('[ecotrackService] verifyEcoTrackConnection OK', {
       baseUrl,
+      runtime,
       wilayasCount: wilayas.length,
     });
     return {
@@ -209,16 +246,19 @@ export async function verifyEcoTrackConnection(): Promise<EcoTrackStatusResult> 
       verified: wilayas.length > 0,
       wilayasCount: wilayas.length,
       baseUrl,
+      runtime,
     };
   } catch (err) {
     console.error('[ecotrackService] verifyEcoTrackConnection failed:', {
       baseUrl,
+      runtime,
       error: err instanceof Error ? err.message : String(err),
     });
     return {
       configured: true,
       verified: false,
       baseUrl,
+      runtime,
       error: err instanceof Error ? err.message : 'تعذر التحقق من رمز World Express',
     };
   }

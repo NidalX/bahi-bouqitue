@@ -1720,18 +1720,22 @@ export function AdminDashboard({
                     type="button"
                     onClick={() => setShowEcoTrackSettings((v) => !v)}
                     className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                      ecotrackStatus.configured
-                        ? 'bg-[#F2F7F4] border-[#1E6F4E]/30 text-[#1E6F4E] hover:bg-[#E4F0E8]'
-                        : 'bg-[#FDF8F1] border-[#D2A773] text-[#946B3B] hover:bg-[#F9EFE0]'
+                      ecotrackStatus.statusError
+                        ? 'bg-[#FDF2F2] border-[#C53030]/35 text-[#9B1C1C] hover:bg-[#FDE8E8]'
+                        : ecotrackStatus.configured
+                          ? 'bg-[#F2F7F4] border-[#1E6F4E]/30 text-[#1E6F4E] hover:bg-[#E4F0E8]'
+                          : 'bg-[#FDF8F1] border-[#D2A773] text-[#946B3B] hover:bg-[#F9EFE0]'
                     }`}
                   >
                     <Truck className="h-4 w-4" />
                     <span>
                       {ecotrackStatus.loading
                         ? 'World Express...'
-                        : ecotrackStatus.configured
-                          ? 'World Express متصل ✓'
-                          : 'إعداد ربط World Express'}
+                        : ecotrackStatus.statusError
+                          ? 'تنبيه ربط World Express'
+                          : ecotrackStatus.configured
+                            ? 'World Express متصل ✓'
+                            : 'إعداد ربط World Express'}
                     </span>
                     <Settings2 className="h-3.5 w-3.5 opacity-80" />
                   </button>
@@ -1811,19 +1815,30 @@ export function AdminDashboard({
                     </div>
                   ) : (
                     !ecotrackStatus.configured && (
-                      <div className="rounded-lg bg-[#FDF8F1] border border-[#D2A773] p-3 text-xs text-[#7A5326] space-y-1">
+                      <div className="rounded-lg bg-[#FDF8F1] border border-[#D2A773] p-3 text-xs text-[#7A5326] space-y-1.5">
                         <p className="font-bold">لإتمام الربط بأمان دون كشف مفتاح الـ API في المتصفح:</p>
                         <p>
-                          انسخ الـ API Token من حسابك في{' '}
-                          <span dir="ltr" className="font-mono-num font-semibold">
-                            world-express.ecotrack.dz
-                          </span>{' '}
-                          وأضفه في متغيرات البيئة باسم{' '}
+                          أضف المتغير{' '}
                           <code dir="ltr" className="font-mono-num bg-white px-1.5 py-0.5 rounded font-bold">
                             ECOTRACK_API_TOKEN
                           </code>{' '}
-                          (في لوحة Secrets هنا أو Environment Variables في Vercel ثم أعد النشر Redeploy).
+                          (و{' '}
+                          <code dir="ltr" className="font-mono-num bg-white px-1.5 py-0.5 rounded font-bold">
+                            ECOTRACK_BASE_URL
+                          </code>
+                          ) في بيئة التشغيل التي تفتح منها الموقع:
                         </p>
+                        <ul className="list-disc list-inside space-y-1">
+                          <li>
+                            <strong>رابط المشاركة في AI Studio:</strong> لا يقرأ ملف <code dir="ltr">.env</code> المحلي؛ أضف المفتاح في{' '}
+                            <strong>Settings → Secrets</strong> ثم أعد مشاركة التطبيق.
+                          </li>
+                          <li>
+                            <strong>موقع Vercel:</strong> أضفه في{' '}
+                            <strong>Project Settings → Environment Variables</strong> (لبيئة Production) ثم اضغط{' '}
+                            <strong>Redeploy</strong>.
+                          </li>
+                        </ul>
                       </div>
                     )
                   )}
