@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -27,7 +27,6 @@ import { useFirebase } from '../context/FirebaseContext';
 import {
   deleteOrdersFromFirestore,
   deleteProductFromFirestore,
-  isMigrationCompletedInFirestore,
   migrateStoreJsonToFirebase,
   saveDeliveryConfigToFirestore,
   saveOrderEcotrackInfoInFirestore,
@@ -35,7 +34,6 @@ import {
   saveSocialsToFirestore,
   subscribeAdminAllCollections,
   subscribeAdminOrders,
-  syncMissingOrdersToFirestore,
   updateOrderStatusInFirestore,
   uploadProductImageWithFallback,
   type MigrationReport,
@@ -276,21 +274,18 @@ export function AdminDashboard({
     setLocalSocials(socials);
   }, [socials]);
 
-  const autoSyncedRef = useRef(false);
-
   // Attach Firestore Admin live listeners ONLY after authReady && isAdmin
   useEffect(() => {
     if (!authReady || !isAdmin) {
-      autoSyncedRef.current = false;
       return;
     }
 
     const unsubOrders = subscribeAdminOrders(
       (list) => {
         setOrders(list);
-        setErrorBanner((prev) => (prev.includes('"path":"orders"') ? '' : prev));
+        setErrorBanner('');
       },
-      (err) => setErrorBanner(err.message)
+      () => setErrorBanner('تعذر تحميل الطلبات من قاعدة البيانات، تأكد من اتصال الإنترنت')
     );
 
     const unsubAll = subscribeAdminAllCollections((partial) => {
@@ -316,42 +311,11 @@ export function AdminDashboard({
       }
     });
 
-    // Automatically bootstrap Firestore (if needed) and sync any pre-migration orders from store.json
-    if (!autoSyncedRef.current && user) {
-      autoSyncedRef.current = true;
-      (async () => {
-        try {
-          const token = await getAuthToken();
-          if (!token) return;
-          const res = await fetch('/api/migration/source', {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          if (!res.ok) return;
-          const payload = (await res.json()) as { source?: StoreData };
-          if (!payload.source) return;
-
-          const migrated = await isMigrationCompletedInFirestore();
-          if (!migrated) {
-            await migrateStoreJsonToFirebase({
-              sourceData: payload.source,
-              adminUid: user.uid,
-              adminEmail: user.email || '',
-              migrateImagesToStorage: false,
-            });
-          } else {
-            await syncMissingOrdersToFirestore(payload.source.orders || []);
-          }
-        } catch {
-          // Non-fatal; manual migration tab remains available
-        }
-      })();
-    }
-
     return () => {
       unsubOrders();
       unsubAll();
     };
-  }, [authReady, isAdmin, user, getAuthToken]);
+  }, [authReady, isAdmin]);
 
   // Orders handlers
   const filteredOrders = useMemo(() => {
@@ -1124,7 +1088,7 @@ export function AdminDashboard({
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F4F4F1] text-[#141518] overflow-x-hidden">
+    <div className="min-h-screen flex flex-col bg-[#F4F4F1] text-[#141518] overflow-x-clip">
       <header className="sticky top-0 z-40 flex flex-wrap items-center justify-between gap-3 sm:gap-4 border-b border-black/10 bg-white px-3 sm:px-8 py-3 sm:py-4">
         <div className="flex items-center justify-between gap-2 w-full lg:w-auto">
           <div className="min-w-0">

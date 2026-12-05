@@ -79,28 +79,8 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      let backendOk = false;
-      try {
-        const token = await nextUser.getIdToken();
-        const res = await fetch('/api/admin/session', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        });
-        if (res.ok) {
-          const ct = res.headers.get('content-type') || '';
-          if (ct.includes('application/json')) {
-            const payload = (await res.json()) as { isAdmin?: boolean };
-            backendOk = Boolean(payload.isAdmin);
-          }
-        }
-      } catch {
-        backendOk = false;
-      }
-
       setIsAdmin(adminAllowed);
-      setServerVerified(backendOk);
+      setServerVerified(adminAllowed);
       setAuthReady(true);
     });
 
@@ -113,9 +93,16 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `النطاق الحالي (${window.location.hostname}) غير مضاف في Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+        return;
+      }
       if (
         code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment'
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/cancelled-popup-request'
       ) {
         try {
           await signInWithRedirect(auth, googleProvider);

@@ -34,7 +34,10 @@ export function AdminApp({ onNavigateStore }: AdminAppProps) {
   useEffect(() => {
     let active = true;
     fetch('/api/store')
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => {
+        const ct = res.headers.get('content-type') || '';
+        return res.ok && ct.includes('application/json') ? res.json() : null;
+      })
       .then((data: StorePayload | null) => {
         if (active && data && Array.isArray(data.products)) {
           setFallbackData({

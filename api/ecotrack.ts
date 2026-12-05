@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { processEcotrackAction } from '../src/server/ecotrackCore';
+import { processEcotrackAction } from './_ecotrackCore';
 
 type VercelRequest = IncomingMessage & {
   body?: unknown;
