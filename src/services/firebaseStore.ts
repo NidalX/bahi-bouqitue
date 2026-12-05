@@ -13,8 +13,8 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { OperationType, db, handleFirestoreError, storage } from '../firebase';
+import { OperationType, db, handleFirestoreError } from '../firebase';
+import { uploadBlobToCloudinary } from '../utils/cloudinary';
 import type {
   DeliveryOffice,
   MunicipalityOverride,
@@ -96,9 +96,16 @@ function buildProductFirestoreDoc(prod: Product): Product {
     description: String(prod.description || '').slice(0, 1000),
     image: String(prod.image || '').slice(0, 400000),
     galleryImages: Array.isArray(prod.galleryImages)
-      ? prod.galleryImages.slice(0, 10).map((u) => String(u).slice(0, 2048))
+      ? prod.galleryImages
+          .slice(0, 10)
+          .map((u) => {
+            const val = String(u || '').trim();
+            return val.startsWith('data:image/') ? val.slice(0, 400000) : val.slice(0, 2048);
+          })
+          .filter(Boolean)
       : [],
     colors: cleanColors,
+    ...(prod.colorStocks ? { colorStocks: prod.colorStocks } : {}),
     stock: {
       S: Math.max(0, Math.round(Number(prod.stock?.S ?? 0))),
       M: Math.max(0, Math.round(Number(prod.stock?.M ?? 0))),
@@ -357,107 +364,38 @@ export function subscribeAdminAllCollections(
   };
 }
 
-let storageUnavailableInSession = false;
-
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('تعذر تحويل الصورة'));
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.readAsDataURL(blob);
-  });
-}
-
-export async function uploadProductImageToStorage(
-  productId: string,
-  fileBlob: Blob,
-  fileName = 'main.jpg'
-): Promise<string> {
-  if (storageUnavailableInSession) {
-    throw new Error('Firebase Storage unavailable in current session');
-  }
-  const safeProdId = sanitizeId(productId);
-  const storageRef = ref(storage, `products/${safeProdId}/${Date.now()}_${fileName}`);
-  const uploadTask = async () => {
-    await uploadBytes(storageRef, fileBlob, {
-      contentType: fileBlob.type || 'image/jpeg',
-    });
-    return getDownloadURL(storageRef);
-  };
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error('Storage upload timeout')), 4500);
-  });
-  try {
-    return await Promise.race([uploadTask(), timeoutPromise]);
-  } catch (err) {
-    storageUnavailableInSession = true;
-    throw err;
-  }
-}
-
-async function compressBlobToCompactDataUrl(blob: Blob): Promise<string> {
-  const rawUrl = await blobToDataUrl(blob);
-  if (rawUrl.length <= 260000) {
-    return rawUrl;
-  }
-
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onerror = () => resolve(rawUrl.slice(0, 380000));
-    img.onload = () => {
-      const attempts: Array<{ maxDim: number; quality: number }> = [
-        { maxDim: 760, quality: 0.78 },
-        { maxDim: 640, quality: 0.68 },
-        { maxDim: 520, quality: 0.56 },
-        { maxDim: 420, quality: 0.48 },
-      ];
-
-      for (const { maxDim, quality } of attempts) {
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          const ratio = Math.min(maxDim / width, maxDim / height);
-          width = Math.max(1, Math.round(width * ratio));
-          height = Math.max(1, Math.round(height * ratio));
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) continue;
-        ctx.drawImage(img, 0, 0, width, height);
-        const encoded = canvas.toDataURL('image/jpeg', quality);
-        if (encoded.length <= 280000 || maxDim === 420) {
-          resolve(encoded);
-          return;
-        }
-      }
-      resolve(rawUrl.slice(0, 380000));
-    };
-    img.src = rawUrl;
-  });
-}
-
-export async function uploadProductImageWithFallback(params: {
-  productId: string;
+export async function uploadProductImageToCloudinary(params: {
   fileBlob: Blob;
+  cloudName: string;
+  uploadPreset: string;
   fileName?: string;
-  authToken?: string | null;
-}): Promise<{ url: string; storageProvider: 'firebase' | 'firestore' }> {
-  const { productId, fileBlob, fileName = 'main.jpg' } = params;
-  if (!storageUnavailableInSession) {
-    try {
-      const url = await uploadProductImageToStorage(productId, fileBlob, fileName);
-      return { url, storageProvider: 'firebase' };
-    } catch {
-      storageUnavailableInSession = true;
-    }
-  }
+}): Promise<{ url: string; storageProvider: 'cloudinary' }> {
+  const url = await uploadBlobToCloudinary({
+    blob: params.fileBlob,
+    cloudName: params.cloudName,
+    uploadPreset: params.uploadPreset,
+    fileName: params.fileName,
+  });
+  return { url, storageProvider: 'cloudinary' };
+}
 
-  const compactDataUrl = await compressBlobToCompactDataUrl(fileBlob);
-  if (compactDataUrl.length > 395000) {
-    throw new Error('حجم الصورة كبير جداً، يرجى اختيار صورة أصغر');
+export async function saveCloudinarySettingsToFirestore(
+  cloudName: string,
+  uploadPreset: string
+): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, 'settings', 'store'),
+      {
+        storeName: 'باهي بوتيك · Bahi Boutique',
+        cloudinaryCloudName: cloudName.trim().slice(0, 120),
+        cloudinaryUploadPreset: uploadPreset.trim().slice(0, 120),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'settings/store');
   }
-  return { url: compactDataUrl, storageProvider: 'firestore' };
 }
 
 export async function createOrderInFirestore(order: Order): Promise<Order> {
@@ -755,9 +693,11 @@ export async function migrateStoreJsonToFirebase(params: {
   adminUid: string;
   adminEmail: string;
   migrateImagesToStorage: boolean;
+  cloudinaryConfig?: { cloudName: string; uploadPreset: string };
   onProgress?: (message: string) => void;
 }): Promise<MigrationReport> {
-  const { sourceData, adminUid, adminEmail, migrateImagesToStorage, onProgress } = params;
+  const { sourceData, adminUid, adminEmail, migrateImagesToStorage, cloudinaryConfig, onProgress } =
+    params;
   const storageWarnings: string[] = [];
   let imagesMigrated = 0;
 
@@ -773,31 +713,45 @@ export async function migrateStoreJsonToFirebase(params: {
     handleFirestoreError(err, OperationType.WRITE, `admins/${adminUid}`);
   }
 
-  // 2. Optionally upload local/data-URL product images to Firebase Storage
+  // 2. Optionally upload local/data-URL product images to Cloudinary
   const preparedProducts: Product[] = [];
-  let storageBlocked = false;
+  const hasCloudinary = Boolean(
+    cloudinaryConfig?.cloudName?.trim() && cloudinaryConfig?.uploadPreset?.trim()
+  );
+  if (migrateImagesToStorage && !hasCloudinary) {
+    storageWarnings.push(
+      'لم يتم ضبط إعدادات Cloudinary (Cloud Name / Upload Preset)، لذلك تم الإبقاء على الروابط الأصلية.'
+    );
+  }
+  let uploadBlocked = false;
   for (let idx = 0; idx < sourceData.products.length; idx++) {
     const prod = sourceData.products[idx];
     let imageUrl = prod.image;
     if (
       migrateImagesToStorage &&
-      !storageBlocked &&
+      hasCloudinary &&
+      !uploadBlocked &&
+      cloudinaryConfig &&
       imageUrl &&
       (imageUrl.startsWith('/src/assets/') || imageUrl.startsWith('data:image/'))
     ) {
-      onProgress?.(`جاري معالجة صورة القطعة (${idx + 1}/${sourceData.products.length})...`);
+      onProgress?.(`جاري رفع صورة القطعة إلى Cloudinary (${idx + 1}/${sourceData.products.length})...`);
       try {
         const res = await fetch(imageUrl);
         if (res.ok) {
           const blob = await res.blob();
-          imageUrl = await uploadProductImageToStorage(prod.id, blob, 'migrated.jpg');
+          imageUrl = await uploadBlobToCloudinary({
+            blob,
+            cloudName: cloudinaryConfig.cloudName,
+            uploadPreset: cloudinaryConfig.uploadPreset,
+            fileName: `${prod.id}.jpg`,
+          });
           imagesMigrated += 1;
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         storageWarnings.push(`(${prod.id}): ${msg}`);
-        // Abort remaining Storage attempts immediately if rules/bucket deny or time out
-        storageBlocked = true;
+        uploadBlocked = true;
       }
     }
     preparedProducts.push(
@@ -931,12 +885,16 @@ export async function migrateStoreJsonToFirebase(params: {
   };
 
   try {
-    await setDoc(doc(db, 'settings', 'store'), {
-      storeName: 'باهي بوتيك · Bahi Boutique',
-      migrationCompleted: true,
-      migratedAt,
-      migrationCounts: verifiedCounts,
-    });
+    await setDoc(
+      doc(db, 'settings', 'store'),
+      {
+        storeName: 'باهي بوتيك · Bahi Boutique',
+        migrationCompleted: true,
+        migratedAt,
+        migrationCounts: verifiedCounts,
+      },
+      { merge: true }
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'settings/store');
   }

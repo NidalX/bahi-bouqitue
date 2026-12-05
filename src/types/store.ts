@@ -11,6 +11,7 @@ export interface Product {
   image: string;
   galleryImages?: string[];
   colors?: string[];
+  colorStocks?: Record<string, Record<SizeKey, number>>;
   stock: Record<SizeKey, number>;
   published?: boolean;
   featured?: boolean;
@@ -117,6 +118,8 @@ export interface StoreSettings {
   storeName: string;
   migrationCompleted: boolean;
   migratedAt?: string;
+  cloudinaryCloudName?: string;
+  cloudinaryUploadPreset?: string;
   migrationCounts?: {
     products: number;
     orders: number;

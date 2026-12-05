@@ -30,7 +30,7 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
       <button
         type="button"
         onClick={() => void handleClick()}
-        title="تثبيت اختصار لوحة الإدارة على الهاتف"
+        title="تثبيت اختصار لوحة الإدارة كتطبيق على الهاتف"
         className={
           compact
             ? 'inline-flex items-center gap-1 rounded-lg border border-[#D2A773]/60 bg-[#FDF8F1] px-2.5 py-1.5 text-[11px] font-semibold text-[#141518] hover:bg-[#F5E9D6] whitespace-nowrap cursor-pointer'
@@ -42,7 +42,7 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
         ) : (
           <Smartphone className="h-3.5 w-3.5 text-[#946B3B] shrink-0" />
         )}
-        <span>{compact ? 'اختصار الهاتف' : 'تثبيت تطبيق الإدارة'}</span>
+        <span>{compact ? 'اختصار أندرويد' : 'تثبيت تطبيق الإدارة'}</span>
       </button>
 
       {showGuide && (
@@ -51,8 +51,12 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
           role="dialog"
           aria-modal="true"
           aria-label="تثبيت تطبيق لوحة الإدارة"
+          onClick={() => setShowGuide(false)}
         >
-          <div className="w-full max-w-sm rounded-2xl bg-white border border-black/10 p-6 shadow-2xl space-y-4">
+          <div
+            className="w-full max-w-sm rounded-2xl bg-white border border-black/10 p-6 shadow-2xl space-y-4 text-right"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#141518] text-[#D2A773]">
@@ -60,14 +64,14 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-[#141518]">تثبيت اختصار لوحة الإدارة</h3>
-                  <p className="text-[11px] text-[#64676E]">يفتح مباشرة على لوحة الطلبات (/admin)</p>
+                  <p className="text-[11px] text-[#64676E]">يفتح مباشرة كتطبيق مستقل بدون شريط المتصفح</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setShowGuide(false)}
                 aria-label="إغلاق"
-                className="rounded-lg p-1.5 text-[#5C5E64] hover:bg-black/5"
+                className="rounded-lg p-1.5 text-[#5C5E64] hover:bg-black/5 cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -89,14 +93,15 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
             ) : (
               <ol className="space-y-2 text-xs text-[#3C3E44] leading-relaxed list-decimal pr-4">
                 <li>
-                  افتح رابط لوحة الإدارة في متصفح <strong>Chrome</strong> على الهاتف (خارج نافذة المعاينة أو التصفح الخفي).
+                  افتح رابط لوحة الإدارة في متصفح <strong>Chrome</strong> على هاتف أندرويد (في تبويب
+                  عادي وليس التصفح الخفي).
                 </li>
                 <li>
                   اضغط على قائمة المتصفح (<strong>⋮</strong>) أعلى الشاشة.
                 </li>
                 <li>
                   اختر <strong>تثبيت التطبيق (Install app)</strong> أو{' '}
-                  <strong>إضافة إلى الشاشة الرئيسية</strong>.
+                  <strong>الإضافة إلى الشاشة الرئيسية</strong> ليظهر كأيقونة تطبيق على شاشة هاتفك.
                 </li>
               </ol>
             )}
@@ -104,7 +109,7 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
             <button
               type="button"
               onClick={() => setShowGuide(false)}
-              className="w-full min-h-[42px] rounded-lg bg-[#141518] text-white text-xs font-semibold hover:bg-[#272930] transition-colors"
+              className="w-full min-h-[42px] rounded-lg bg-[#141518] text-white text-xs font-semibold hover:bg-[#272930] transition-colors cursor-pointer"
             >
               فهمت، إغلاق
             </button>

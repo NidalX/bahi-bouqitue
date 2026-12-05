@@ -1,41 +1,162 @@
+import { createVerify } from 'node:crypto';
 import { getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
-import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import { getAuth } from 'firebase-admin/auth';
 import fs from 'fs';
 import path from 'path';
 
 const DEFAULT_PROJECT_ID = 'the-airfoil-0drm3';
 const DEFAULT_ECOTRACK_BASE_URL = 'https://world-express.ecotrack.dz';
-const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
-  'mohnidal05@gmail.com',
-  'bahiisd798@gmail.com',
-]);
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
 interface FirebaseConfigFile {
   projectId?: string;
+}
+
+interface VerifiedAdminClaims {
+  email?: string;
+  email_verified?: boolean;
+  admin?: boolean;
+  role?: string;
+  sub?: string;
+  uid?: string;
+}
+
+function readCleanEnv(...keys: string[]): string {
+  for (const key of keys) {
+    const raw = process.env[key];
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      return raw.trim().replace(/^["']|["']$/g, '').trim();
+    }
+  }
+  const wantedLower = new Set(keys.map((k) => k.toLowerCase()));
+  for (const [envKey, envVal] of Object.entries(process.env)) {
+    if (
+      wantedLower.has(envKey.toLowerCase()) &&
+      typeof envVal === 'string' &&
+      envVal.trim().length > 0
+    ) {
+      return envVal.trim().replace(/^["']|["']$/g, '').trim();
+    }
+  }
+  return '';
+}
+
+function getAllowedAdminEmails(): Set<string> {
+  const fromEnv = readCleanEnv('ADMIN_EMAILS')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  return new Set(
+    fromEnv.length > 0 ? fromEnv : ['mohnidal05@gmail.com', 'bahiisd798@gmail.com']
+  );
+}
+
+function resolveProjectId(): string {
+  const envId = readCleanEnv('FIREBASE_PROJECT_ID', 'VITE_FIREBASE_PROJECT_ID');
+  if (envId) return envId;
+
+  try {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as FirebaseConfigFile;
+      if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
+        return parsed.projectId;
+      }
+    }
+  } catch {
+    // Use default project ID
+  }
+  return DEFAULT_PROJECT_ID;
 }
 
 function getFirebaseAdminApp(): App {
   if (getApps().length > 0) {
     return getApp();
   }
-  let projectId = DEFAULT_PROJECT_ID;
-  try {
-    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(configPath)) {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as FirebaseConfigFile;
-      if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
-        projectId = parsed.projectId;
-      }
-    }
-  } catch {
-    // Use default project ID
-  }
-  return initializeApp({ projectId });
+  return initializeApp({ projectId: resolveProjectId() });
 }
 
-function isDecodedAdmin(decoded: DecodedIdToken): boolean {
-  if (!decoded.email_verified) return false;
-  if (decoded.email && BOOTSTRAPPED_ADMIN_EMAILS.has(decoded.email.trim().toLowerCase())) {
+let certsCache: { expiresAt: number; certs: Record<string, string> } | null = null;
+
+function decodeBase64Url(segment: string): Buffer {
+  const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  return Buffer.from(padded + '='.repeat(padLen), 'base64');
+}
+
+async function getGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  if (!forceRefresh && certsCache && Date.now() < certsCache.expiresAt) {
+    return certsCache.certs;
+  }
+  const res = await fetch(GOOGLE_CERTS_URL);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Google public keys (HTTP ${res.status})`);
+  }
+  const cacheHeader = res.headers.get('cache-control') || '';
+  const maxAgeMatch = /max-age=(\d+)/i.exec(cacheHeader);
+  const ttlMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1000 : 3600 * 1000;
+  const certs = (await res.json()) as Record<string, string>;
+  certsCache = { expiresAt: Date.now() + ttlMs, certs };
+  return certs;
+}
+
+async function verifyFirebaseJwtWithGoogleCerts(
+  token: string,
+  projectId: string
+): Promise<VerifiedAdminClaims> {
+  const parts = token.split('.');
+  if (parts.length !== 3) throw new Error('Malformed JWT');
+
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = JSON.parse(decodeBase64Url(headerB64).toString('utf-8')) as {
+    alg?: string;
+    kid?: string;
+  };
+  const payload = JSON.parse(decodeBase64Url(payloadB64).toString('utf-8')) as VerifiedAdminClaims & {
+    aud?: string;
+    iss?: string;
+    exp?: number;
+    iat?: number;
+  };
+
+  if (header.alg !== 'RS256' || !header.kid) throw new Error('Unsupported JWT header');
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.aud !== projectId) throw new Error('Invalid aud');
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) throw new Error('Invalid issuer');
+  if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) {
+    throw new Error('Invalid sub');
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 60) {
+    throw new Error('Token expired');
+  }
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 60) {
+    throw new Error('Token iat in future');
+  }
+
+  let certs = await getGooglePublicCerts(false);
+  let pem = certs[header.kid];
+  if (!pem) {
+    certs = await getGooglePublicCerts(true);
+    pem = certs[header.kid];
+  }
+  if (!pem) throw new Error('Signing certificate not found');
+
+  const verifier = createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  if (!verifier.verify(pem, decodeBase64Url(sigB64))) {
+    throw new Error('Invalid JWT signature');
+  }
+
+  return payload;
+}
+
+function isDecodedAdmin(decoded: VerifiedAdminClaims): boolean {
+  if (decoded.email_verified !== true) return false;
+  const allowedEmails = getAllowedAdminEmails();
+  if (decoded.email && allowedEmails.has(decoded.email.trim().toLowerCase())) {
     return true;
   }
   return decoded.admin === true || decoded.role === 'admin';
@@ -43,7 +164,9 @@ function isDecodedAdmin(decoded: DecodedIdToken): boolean {
 
 export async function verifyAdminAuthorization(
   authHeader: string | string[] | undefined
-): Promise<{ ok: true; decoded: DecodedIdToken } | { ok: false; status: number; error: string }> {
+): Promise<
+  { ok: true; decoded: VerifiedAdminClaims } | { ok: false; status: number; error: string }
+> {
   const headerStr = Array.isArray(authHeader) ? authHeader[0] || '' : authHeader || '';
   if (!headerStr.startsWith('Bearer ')) {
     return { ok: false, status: 401, error: 'يرجى تسجيل الدخول بحساب الإدارة' };
@@ -52,15 +175,27 @@ export async function verifyAdminAuthorization(
   if (!idToken) {
     return { ok: false, status: 401, error: 'يرجى تسجيل الدخول بحساب الإدارة' };
   }
+
+  let decoded: VerifiedAdminClaims | null = null;
   try {
-    const decoded = await getAuth(getFirebaseAdminApp()).verifyIdToken(idToken);
-    if (!isDecodedAdmin(decoded)) {
-      return { ok: false, status: 403, error: 'هذا الحساب لا يملك صلاحيات الإدارة' };
-    }
-    return { ok: true, decoded };
+    decoded = await getAuth(getFirebaseAdminApp()).verifyIdToken(idToken);
   } catch {
+    try {
+      decoded = await verifyFirebaseJwtWithGoogleCerts(idToken, resolveProjectId());
+    } catch {
+      decoded = null;
+    }
+  }
+
+  if (!decoded) {
     return { ok: false, status: 401, error: 'انتهت صلاحية الجلسة، يرجى إعادة تسجيل الدخول' };
   }
+
+  if (!isDecodedAdmin(decoded)) {
+    return { ok: false, status: 403, error: 'هذا الحساب لا يملك صلاحيات الإدارة' };
+  }
+
+  return { ok: true, decoded };
 }
 
 function isBlockedPrivateHost(hostname: string): boolean {
@@ -86,10 +221,23 @@ function isBlockedPrivateHost(hostname: string): boolean {
 }
 
 export function resolveEcotrackBaseUrl(): string {
-  const raw = (process.env.ECOTRACK_BASE_URL || DEFAULT_ECOTRACK_BASE_URL).trim();
+  const raw =
+    readCleanEnv(
+      'ECOTRACK_BASE_URL',
+      'ECOTRACK_URL',
+      'ECOTRACK_API_URL',
+      'WORLD_EXPRESS_BASE_URL',
+      'WORLD_EXPRESS_URL'
+    ) || DEFAULT_ECOTRACK_BASE_URL;
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:' || isBlockedPrivateHost(parsed.hostname)) {
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol !== 'https:' ||
+      isBlockedPrivateHost(host) ||
+      parsed.username ||
+      parsed.password
+    ) {
       return DEFAULT_ECOTRACK_BASE_URL;
     }
     return parsed.origin;
@@ -99,25 +247,48 @@ export function resolveEcotrackBaseUrl(): string {
 }
 
 function getEcotrackToken(): string {
-  return (process.env.ECOTRACK_API_TOKEN || '').trim();
+  return readCleanEnv(
+    'ECOTRACK_API_TOKEN',
+    'ECOTRACK_TOKEN',
+    'ECOTRACK_API_KEY',
+    'ECOTRACK_KEY',
+    'WORLD_EXPRESS_API_TOKEN',
+    'WORLD_EXPRESS_TOKEN',
+    'WORLD_EXPRESS_API_KEY'
+  );
 }
 
 export interface EcotrackCommuneEntry {
   name: string;
   arName?: string;
+  hasStopDesk?: number;
 }
 
-const communeCache = new Map<number, { fetchedAt: number; items: EcotrackCommuneEntry[] }>();
-const COMMUNE_CACHE_TTL_MS = 10 * 60 * 1000;
+interface EcotrackWilayaEntry {
+  wilaya_id: number;
+  wilaya_name: string;
+}
 
-function normalizeText(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/['’`-]/g, ' ')
-    .replace(/\s+/g, ' ');
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const COMMUNE_CACHE_TTL_MS = 30 * 60 * 1000;
+let wilayasCache: { fetchedAt: number; items: EcotrackWilayaEntry[] } | null = null;
+const communeCache = new Map<number, { fetchedAt: number; items: EcotrackCommuneEntry[] }>();
+
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit,
+  timeoutMs = 12000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const ECOTRACK_STATUS_AR: Record<string, string> = {
@@ -145,6 +316,143 @@ const ECOTRACK_STATUS_AR: Record<string, string> = {
 function formatEcotrackStatusLabel(rawStatus: string): string {
   const clean = rawStatus.trim();
   return ECOTRACK_STATUS_AR[clean] || clean || 'قيد المعالجة';
+}
+
+const ARABIC_TERM_MAP: Array<[RegExp, string]> = [
+  [/الجزائر\s*الوسطى/g, 'alger centre'],
+  [/باب\s*الزوار/g, 'bab ezzouar'],
+  [/باب\s*الوادي?/g, 'bab el oued'],
+  [/الدار\s*البيضاء/g, 'dar el beida'],
+  [/بئر\s*توتة/g, 'bir touta'],
+  [/بئر\s*مراد\s*رايس/g, 'bir mourad rais'],
+  [/بئر\s*خادم/g, 'birkhadem'],
+  [/حسين\s*داي/g, 'hussein dey'],
+  [/برج\s*البحري/g, 'bordj el bahri'],
+  [/برج\s*الكيفان/g, 'bordj el kiffan'],
+  [/وهران/g, 'oran'],
+  [/قسنطينة/g, 'constantine'],
+  [/عنابة/g, 'annaba'],
+  [/بجاية/g, 'bejaia'],
+  [/تيزي\s*وزو/g, 'tizi ouzou'],
+  [/الوسطى/g, 'centre'],
+  [/الشرقية/g, 'est'],
+  [/الغربية/g, 'ouest'],
+  [/الجديدة/g, 'djedida'],
+  [/البيضاء/g, 'beida'],
+  [/الحمراء/g, 'hamra'],
+  [/أولاد/g, 'ouled'],
+  [/بني/g, 'beni'],
+  [/سيدي/g, 'sidi'],
+  [/عين/g, 'ain'],
+  [/وادي|واد/g, 'oued'],
+  [/حاسي/g, 'hassi'],
+  [/برج/g, 'bordj'],
+  [/قصر/g, 'ksar'],
+  [/دار/g, 'dar'],
+  [/بئر/g, 'bir'],
+  [/باب/g, 'bab'],
+  [/ال/g, 'el '],
+];
+
+const ARABIC_CHAR_MAP: Record<string, string> = {
+  أ: 'a',
+  إ: 'i',
+  آ: 'a',
+  ا: 'a',
+  ب: 'b',
+  ت: 't',
+  ث: 'th',
+  ج: 'dj',
+  ح: 'h',
+  خ: 'kh',
+  د: 'd',
+  ذ: 'dh',
+  ر: 'r',
+  ز: 'z',
+  س: 's',
+  ش: 'ch',
+  ص: 's',
+  ض: 'd',
+  ط: 't',
+  ظ: 'z',
+  ع: 'a',
+  غ: 'gh',
+  ف: 'f',
+  ق: 'k',
+  ك: 'k',
+  ل: 'l',
+  م: 'm',
+  ن: 'n',
+  ه: 'h',
+  ة: 'a',
+  و: 'ou',
+  ي: 'i',
+  ى: 'a',
+  ئ: 'i',
+  ؤ: 'ou',
+  ء: '',
+};
+
+function normalizeText(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’`-]/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+function normalizeLatin(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/['’-]/g, ' ')
+    .replace(/\b(el|al)\b/g, 'el')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function transliterateArabicPlace(input: string): string {
+  if (!/[\u0600-\u06FF]/.test(input)) {
+    return normalizeLatin(input);
+  }
+  let text = input.replace(/[\u064B-\u065F\u0670]/g, '').trim();
+  for (const [pattern, replacement] of ARABIC_TERM_MAP) {
+    text = text.replace(pattern, ` ${replacement} `);
+  }
+  let out = '';
+  for (const ch of text) {
+    out += ch in ARABIC_CHAR_MAP ? ARABIC_CHAR_MAP[ch] : ch;
+  }
+  return normalizeLatin(out);
+}
+
+function diceSimilarity(a: string, b: string): number {
+  const s1 = a.replace(/\s+/g, '');
+  const s2 = b.replace(/\s+/g, '');
+  if (!s1 || !s2) return 0;
+  if (s1 === s2) return 1;
+  if (s1.length < 2 || s2.length < 2) return 0;
+
+  const bigrams = new Map<string, number>();
+  for (let i = 0; i < s1.length - 1; i++) {
+    const bg = s1.slice(i, i + 2);
+    bigrams.set(bg, (bigrams.get(bg) || 0) + 1);
+  }
+
+  let intersection = 0;
+  for (let i = 0; i < s2.length - 1; i++) {
+    const bg = s2.slice(i, i + 2);
+    const count = bigrams.get(bg) || 0;
+    if (count > 0) {
+      bigrams.set(bg, count - 1);
+      intersection++;
+    }
+  }
+  return (2 * intersection) / (s1.length - 1 + (s2.length - 1));
 }
 
 function parseCommuneListPayload(payload: unknown): EcotrackCommuneEntry[] {
@@ -179,8 +487,10 @@ function parseCommuneListPayload(payload: unknown): EcotrackCommuneEntry[] {
       const rawAr = rec.nom_ar ?? rec.ar_name ?? rec.name_ar ?? '';
       const name = String(rawName || rawAr || '').trim();
       const arName = String(rawAr || '').trim() || undefined;
+      const hasStopDesk =
+        rec.has_stop_desk !== undefined ? Number(rec.has_stop_desk) : undefined;
       if (name) {
-        const entry = { name, arName };
+        const entry: EcotrackCommuneEntry = { name, arName, hasStopDesk };
         allEntries.push(entry);
         if (rec.is_active === undefined || Number(rec.is_active) === 1 || rec.is_active === true) {
           activeEntries.push(entry);
@@ -189,6 +499,41 @@ function parseCommuneListPayload(payload: unknown): EcotrackCommuneEntry[] {
     }
   }
   return activeEntries.length > 0 ? activeEntries : allEntries;
+}
+
+async function fetchWilayasFromEcotrack(
+  baseUrl: string,
+  token: string
+): Promise<EcotrackWilayaEntry[]> {
+  if (wilayasCache && Date.now() - wilayasCache.fetchedAt < CACHE_TTL_MS) {
+    return wilayasCache.items;
+  }
+  const res = await fetchWithTimeout(`${baseUrl}/api/v1/get/wilayas`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+    },
+  });
+  if (!res.ok) return [];
+  const data: unknown = await res.json().catch(() => null);
+  const rawList = Array.isArray(data)
+    ? data
+    : data && typeof data === 'object' && Array.isArray((data as Record<string, unknown>).data)
+      ? ((data as Record<string, unknown>).data as unknown[])
+      : [];
+  const items: EcotrackWilayaEntry[] = rawList
+    .filter((w): w is Record<string, unknown> => Boolean(w && typeof w === 'object'))
+    .map((w) => ({
+      wilaya_id: Number(w.wilaya_id ?? w.id ?? 0),
+      wilaya_name: String(w.wilaya_name ?? w.nom ?? w.name ?? '').trim(),
+    }))
+    .filter((w) => Number.isFinite(w.wilaya_id) && w.wilaya_id > 0 && w.wilaya_name);
+
+  if (items.length > 0) {
+    wilayasCache = { fetchedAt: Date.now(), items };
+  }
+  return items;
 }
 
 async function fetchCommunesForWilaya(
@@ -201,7 +546,7 @@ async function fetchCommunesForWilaya(
     return cached.items;
   }
   try {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `${baseUrl}/api/v1/get/communes?wilaya_id=${encodeURIComponent(String(wilayaCodeNum))}`,
       {
         headers: {
@@ -222,18 +567,88 @@ async function fetchCommunesForWilaya(
   }
 }
 
-function matchCommuneName(
-  target: string,
-  entries: EcotrackCommuneEntry[]
-): string | null {
-  const normTarget = normalizeText(target);
-  if (!normTarget) return null;
-
-  for (const entry of entries) {
-    if (normalizeText(entry.name) === normTarget) return entry.name;
-    if (entry.arName && normalizeText(entry.arName) === normTarget) return entry.name;
+function resolveBestCommune(params: {
+  target: string;
+  entries: EcotrackCommuneEntry[];
+  wilayaName?: string;
+  stopDesk: 0 | 1;
+}): {
+  communeName: string | null;
+  confident: boolean;
+  stopDeskMissingInWilaya?: boolean;
+} {
+  const { target, entries, wilayaName, stopDesk } = params;
+  if (entries.length === 0) {
+    return { communeName: null, confident: false };
   }
-  return null;
+
+  const normTarget = normalizeText(target);
+  let best: EcotrackCommuneEntry | undefined = entries.find(
+    (entry) =>
+      normalizeText(entry.name) === normTarget ||
+      (entry.arName && normalizeText(entry.arName) === normTarget) ||
+      normalizeLatin(entry.name) === normalizeLatin(target)
+  );
+  let confident = Boolean(best);
+
+  if (!best) {
+    const queryLatin = transliterateArabicPlace(target);
+    const queryTokens = new Set(queryLatin.split(' ').filter((t) => t.length >= 2));
+
+    let bestScore = -1;
+    for (const entry of entries) {
+      const candNorm = normalizeLatin(entry.name);
+      let score = diceSimilarity(queryLatin, candNorm);
+      const candTokens = candNorm.split(' ').filter((t) => t.length >= 2);
+      for (const tok of candTokens) {
+        if (queryTokens.has(tok)) score += 0.15;
+      }
+      if (stopDesk === 1 && entry.hasStopDesk === 1) {
+        score += 0.04;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = entry;
+      }
+    }
+
+    if (bestScore >= 0.45) {
+      confident = true;
+    } else if (wilayaName) {
+      const wilNorm = normalizeLatin(wilayaName);
+      const wilMatch = entries.find((c) => normalizeLatin(c.name).includes(wilNorm));
+      if (wilMatch && stopDesk === 1) {
+        best = wilMatch;
+      }
+    }
+  }
+
+  if (stopDesk === 1) {
+    if (best && (best.hasStopDesk === undefined || best.hasStopDesk === 1)) {
+      return { communeName: best.name, confident: true };
+    }
+    const deskCommunes = entries.filter((c) => c.hasStopDesk === 1);
+    const hasExplicitStopDeskInfo = entries.some((c) => c.hasStopDesk !== undefined);
+    if (hasExplicitStopDeskInfo && deskCommunes.length === 0) {
+      return {
+        communeName: best?.name || null,
+        confident: false,
+        stopDeskMissingInWilaya: true,
+      };
+    }
+    if (deskCommunes.length > 0) {
+      const wilNorm = wilayaName ? normalizeLatin(wilayaName) : '';
+      const preferredDesk =
+        (wilNorm && deskCommunes.find((c) => normalizeLatin(c.name).includes(wilNorm))) ||
+        deskCommunes[0];
+      return { communeName: preferredDesk.name, confident: true };
+    }
+  }
+
+  return {
+    communeName: best?.name || null,
+    confident,
+  };
 }
 
 function extractTrackingCode(payload: unknown): string {
@@ -260,20 +675,22 @@ function extractErrorMessage(payload: unknown, fallback: string): string {
   if (typeof payload === 'string') return payload.slice(0, 260) || fallback;
   if (typeof payload === 'object') {
     const rec = payload as Record<string, unknown>;
-    if (typeof rec.message === 'string' && rec.message.trim()) {
-      return rec.message.trim().slice(0, 260);
-    }
-    if (typeof rec.error === 'string' && rec.error.trim()) {
-      return rec.error.trim().slice(0, 260);
-    }
     if (rec.errors && typeof rec.errors === 'object') {
-      const firstErr = Object.values(rec.errors as Record<string, unknown>)[0];
+      const firstErr = Object.values(rec.errors as Record<string, unknown>).find((v) =>
+        Array.isArray(v) ? v.length > 0 : typeof v === 'string' && v.trim().length > 0
+      );
       if (Array.isArray(firstErr) && typeof firstErr[0] === 'string') {
         return firstErr[0].slice(0, 260);
       }
       if (typeof firstErr === 'string') {
         return firstErr.slice(0, 260);
       }
+    }
+    if (typeof rec.message === 'string' && rec.message.trim()) {
+      return rec.message.trim().slice(0, 260);
+    }
+    if (typeof rec.error === 'string' && rec.error.trim()) {
+      return rec.error.trim().slice(0, 260);
     }
   }
   return fallback;
@@ -319,8 +736,7 @@ export async function processEcotrackAction(params: {
   const token = getEcotrackToken();
   const body = params.body || {};
   const action = String(
-    params.actionOverride ||
-      (params.method === 'GET' ? 'status' : body.action || 'status')
+    params.actionOverride || (params.method === 'GET' ? 'status' : body.action || 'status')
   ).trim();
 
   if (action === 'status') {
@@ -338,41 +754,65 @@ export async function processEcotrackAction(params: {
       status: 503,
       body: {
         configured: false,
+        valid: false,
+        baseUrl,
         error:
-          'لم يتم ضبط مفتاح ربط Ecotrack بعد. أضف ECOTRACK_API_TOKEN في إعدادات البيئة (Vercel Environment Variables أو Secrets).',
+          'لم يتم ضبط مفتاح ربط World Express (EcoTrack). أضف ECOTRACK_API_TOKEN في متغيرات البيئة على الخادم.',
       },
     };
   }
 
   if (action === 'verify') {
     try {
-      const verifyRes = await fetch(
-        `${baseUrl}/api/v1/validate/token?api_token=${encodeURIComponent(token)}`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: 'application/json',
-          },
-        }
-      );
-      const text = await verifyRes.text();
+      const [verifyRes, wilayas] = await Promise.all([
+        fetchWithTimeout(
+          `${baseUrl}/api/v1/validate/token?api_token=${encodeURIComponent(token)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/json',
+            },
+          }
+        ).catch(() => null),
+        fetchWilayasFromEcotrack(baseUrl, token).catch(() => [] as EcotrackWilayaEntry[]),
+      ]);
+
       let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(text.replace(/'/g, '"')) as Record<string, unknown>;
-      } catch {
-        parsed = {};
+      if (verifyRes) {
+        const text = await verifyRes.text().catch(() => '');
+        try {
+          parsed = JSON.parse(text.replace(/'/g, '"')) as Record<string, unknown>;
+        } catch {
+          parsed = {};
+        }
       }
-      const valid = parsed.success === true || parsed.message === 'VALID_TOKEN';
+
+      const tokenValid =
+        parsed.success === true || parsed.message === 'VALID_TOKEN' || wilayas.length > 0;
+
       return {
-        status: verifyRes.ok ? 200 : verifyRes.status,
+        status: tokenValid ? 200 : verifyRes?.status || 401,
         body: {
           configured: true,
-          valid,
-          message: String(parsed.message || (valid ? 'VALID_TOKEN' : 'INVALID_TOKEN')),
+          valid: tokenValid,
+          wilayasCount: wilayas.length,
+          baseUrl,
+          message: String(
+            parsed.message || (tokenValid ? 'VALID_TOKEN' : 'INVALID_TOKEN')
+          ),
+          ...(tokenValid ? {} : { error: 'مفتاح Ecotrack غير صالح أو منتهي الصلاحية' }),
         },
       };
     } catch {
-      return { status: 502, body: { error: 'تعذر التحقق من التوكن مع خادم Ecotrack' } };
+      return {
+        status: 502,
+        body: {
+          configured: true,
+          valid: false,
+          baseUrl,
+          error: 'تعذر التحقق من الاتصال بخادم World Express (Ecotrack)',
+        },
+      };
     }
   }
 
@@ -406,19 +846,59 @@ export async function processEcotrackAction(params: {
     }
 
     const customerName = String(rawOrder.customerName || '').trim().slice(0, 120);
-    const customerPhone = String(rawOrder.customerPhone || '').trim().slice(0, 32);
+    const customerPhone = String(rawOrder.customerPhone || '')
+      .trim()
+      .replace(/[^\d+]/g, '')
+      .slice(0, 32);
     const municipality = String(rawOrder.municipality || '').trim().slice(0, 100);
     const reference = String(rawOrder.orderNumber || '').trim().slice(0, 32);
 
-    if (!customerName || !customerPhone || !municipality || !reference) {
+    if (!customerName || customerPhone.length < 8 || !municipality || !reference) {
       return { status: 400, body: { error: 'تأكد من توفر الاسم، الهاتف، البلدية، ورقم الطلب' } };
     }
 
-    const communes = await fetchCommunesForWilaya(baseUrl, token, wilayaNum);
-    const matchedCommune =
-      overrideCommune ||
-      matchCommuneName(municipality, communes) ||
-      municipality;
+    const stopDesk: 0 | 1 = rawOrder.deliveryType === 'desk' ? 1 : 0;
+
+    const [wilayas, communes] = await Promise.all([
+      fetchWilayasFromEcotrack(baseUrl, token).catch(() => [] as EcotrackWilayaEntry[]),
+      fetchCommunesForWilaya(baseUrl, token, wilayaNum),
+    ]);
+
+    const matchedWilaya = wilayas.find((w) => Number(w.wilaya_id) === wilayaNum);
+    let matchedCommune = overrideCommune || municipality;
+
+    if (!overrideCommune && communes.length > 0) {
+      const resolved = resolveBestCommune({
+        target: municipality,
+        entries: communes,
+        wilayaName: matchedWilaya?.wilaya_name || rawOrder.wilayaName,
+        stopDesk,
+      });
+
+      if (resolved.stopDeskMissingInWilaya) {
+        return {
+          status: 400,
+          body: {
+            error: `لا يوجد مكتب استلام (Stop Desk) لـ World Express في ولاية ${
+              matchedWilaya?.wilaya_name || rawOrder.wilayaName || wilayaNum
+            }؛ يرجى تعديل التوصيل للمنزل.`,
+          },
+        };
+      }
+
+      if (resolved.communeName && resolved.confident) {
+        matchedCommune = resolved.communeName;
+      } else {
+        return {
+          status: 422,
+          body: {
+            error: 'اسم البلدية غير مطابق لقائمة Ecotrack — اختر البلدية المطابقة وأعد الإرسال',
+            needsCommuneSelection: true,
+            availableCommunes: communes.map((c) => c.name),
+          },
+        };
+      }
+    }
 
     const noteParts = [
       rawOrder.municipality && matchedCommune !== rawOrder.municipality
@@ -456,15 +936,16 @@ export async function processEcotrackAction(params: {
       code_wilaya: wilayaNum,
       montant: Math.max(0, Math.round(Number(rawOrder.total || 0))),
       type: 1,
-      stop_desk: rawOrder.deliveryType === 'desk' ? 1 : 0,
+      stop_desk: stopDesk,
       produit: productSummary,
       quantite: Math.max(1, totalQty),
+      poids: 1,
       boutique: 'Bahi Boutique',
       remarque: String(rawOrder.addressNote || '').trim().slice(0, 200),
     };
 
     try {
-      const apiRes = await fetch(`${baseUrl}/api/v1/create/order`, {
+      const apiRes = await fetchWithTimeout(`${baseUrl}/api/v1/create/order`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -544,7 +1025,7 @@ export async function processEcotrackAction(params: {
     const askCollection = body.askCollection === false ? 0 : 1;
 
     try {
-      const apiRes = await fetch(
+      let apiRes = await fetchWithTimeout(
         `${baseUrl}/api/v1/valid/order?tracking=${encodeURIComponent(tracking)}&ask_collection=${askCollection}`,
         {
           method: 'POST',
@@ -554,6 +1035,19 @@ export async function processEcotrackAction(params: {
           },
         }
       );
+
+      if (apiRes.status === 404 || apiRes.status === 405) {
+        apiRes = await fetchWithTimeout(`${baseUrl}/api/v1/validate/order`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ tracking }),
+        });
+      }
+
       const data = (await apiRes.json().catch(() => null)) as Record<string, unknown> | null;
       if (!apiRes.ok || data?.success === false) {
         return {
@@ -580,7 +1074,7 @@ export async function processEcotrackAction(params: {
       return { status: 400, body: { error: 'رقم التتبع غير صالح' } };
     }
     try {
-      const apiRes = await fetch(
+      const apiRes = await fetchWithTimeout(
         `${baseUrl}/api/v1/delete/order?tracking=${encodeURIComponent(tracking)}`,
         {
           method: 'DELETE',
@@ -610,14 +1104,13 @@ export async function processEcotrackAction(params: {
     }
 
     try {
-      // Primary: /api/v1/get/orders/status (returns active & archived parcels + latest activity)
       const statusUrl =
         `${baseUrl}/api/v1/get/orders/status` +
         `?api_token=${encodeURIComponent(token)}` +
         `&trackings=${encodeURIComponent(tracking)}` +
         `&status=all`;
 
-      const statusRes = await fetch(statusUrl, {
+      const statusRes = await fetchWithTimeout(statusUrl, {
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: 'application/json',
@@ -638,8 +1131,7 @@ export async function processEcotrackAction(params: {
         };
       }
 
-      // Fallback: /api/v1/get/orders?tracking=
-      const apiRes = await fetch(
+      const apiRes = await fetchWithTimeout(
         `${baseUrl}/api/v1/get/orders?tracking=${encodeURIComponent(tracking)}`,
         {
           headers: {
@@ -696,14 +1188,15 @@ export async function processEcotrackAction(params: {
     }
 
     try {
-      const apiRes = await fetch(
+      const apiRes = await fetchWithTimeout(
         `${baseUrl}/api/v1/get/order/label?tracking=${encodeURIComponent(tracking)}`,
         {
           headers: {
             Authorization: `Bearer ${token}`,
             Accept: 'application/pdf, application/json',
           },
-        }
+        },
+        15000
       );
 
       if (!apiRes.ok) {

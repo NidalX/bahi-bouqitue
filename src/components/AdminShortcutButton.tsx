@@ -24,7 +24,11 @@ interface AdminShortcutButtonProps {
 
 function getAdminDirectUrl(): string {
   const configured = String(import.meta.env.VITE_ADMIN_URL || '').trim();
-  return configured || DEFAULT_ADMIN_URL;
+  if (configured) return configured;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
+  }
+  return DEFAULT_ADMIN_URL;
 }
 
 function escapeHtmlAttr(value: string): string {

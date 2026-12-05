@@ -1,5 +1,8 @@
 import type { DeliveryType, MunicipalityOverride, Product, SizeKey, WilayaData } from '../types/store.ts';
 
+const ORDER_COOLDOWN_KEY = 'bahi_boutique_last_order_ts';
+const ORDER_COOLDOWN_MS = 15_000;
+
 export function formatDzd(amount: number): string {
   return `${Math.round(amount).toLocaleString('fr-DZ')} د.ج`;
 }
@@ -14,12 +17,54 @@ export function getTotalProductStock(product: Product): number {
   );
 }
 
-export function getFirstAvailableSize(product: Product): SizeKey {
+export function getProductColorTotalStock(product: Product, color: string): number {
+  const colorMap = color ? product.colorStocks?.[color] : undefined;
+  if (colorMap) {
+    return (
+      (colorMap.S ?? 0) +
+      (colorMap.M ?? 0) +
+      (colorMap.L ?? 0) +
+      (colorMap.XL ?? 0) +
+      (colorMap.XXL ?? 0)
+    );
+  }
+  return getTotalProductStock(product);
+}
+
+export function getProductSizeStock(product: Product, size: SizeKey, color?: string): number {
+  const colorMap = color ? product.colorStocks?.[color] : undefined;
+  if (colorMap) {
+    return Math.max(0, Number(colorMap[size] ?? 0));
+  }
+  return Math.max(0, Number(product.stock?.[size] ?? 0));
+}
+
+export function getFirstAvailableSize(product: Product, color?: string): SizeKey {
   const order: SizeKey[] = ['M', 'L', 'S', 'XL', 'XXL'];
   for (const s of order) {
-    if ((product.stock?.[s] ?? 0) > 0) return s;
+    if (getProductSizeStock(product, s, color) > 0) return s;
   }
   return 'M';
+}
+
+export function getWilayaDeliveryAvailability(
+  wilaya: WilayaData | undefined,
+  officeId: string
+): { anyAvailable: boolean; homeAvailable: boolean; deskAvailable: boolean } {
+  if (!wilaya || !officeId) {
+    return { anyAvailable: false, homeAvailable: false, deskAvailable: false };
+  }
+  const rate = wilaya.rates?.[officeId];
+  if (!rate) {
+    return { anyAvailable: false, homeAvailable: false, deskAvailable: false };
+  }
+  const homeAvailable = typeof rate.homePrice === 'number' && rate.homePrice > 0;
+  const deskAvailable = typeof rate.deskPrice === 'number' && rate.deskPrice > 0;
+  return {
+    anyAvailable: homeAvailable || deskAvailable,
+    homeAvailable,
+    deskAvailable,
+  };
 }
 
 export function resolveDeliveryFee(params: {
@@ -28,10 +73,10 @@ export function resolveDeliveryFee(params: {
   officeId: string;
   deliveryType: DeliveryType;
   overrides: MunicipalityOverride[];
-}): { fee: number; isOverride: boolean } {
+}): { fee: number; isOverride: boolean; available: boolean; anyAvailable: boolean } {
   const { wilaya, municipality, officeId, deliveryType, overrides } = params;
   if (!wilaya || !officeId) {
-    return { fee: 0, isOverride: false };
+    return { fee: 0, isOverride: false, available: false, anyAvailable: false };
   }
 
   const normalizedMunicipality = municipality.trim();
@@ -43,19 +88,65 @@ export function resolveDeliveryFee(params: {
   );
 
   if (override) {
+    const fee = deliveryType === 'home' ? override.homePrice : override.deskPrice;
+    const anyAvailable = override.homePrice > 0 || override.deskPrice > 0;
     return {
-      fee: deliveryType === 'home' ? override.homePrice : override.deskPrice,
+      fee: Math.max(0, fee),
       isOverride: true,
+      available: fee > 0,
+      anyAvailable,
     };
   }
 
-  const rate = wilaya.rates[officeId];
+  const rate = wilaya.rates?.[officeId];
   if (!rate) {
-    return { fee: 0, isOverride: false };
+    return { fee: 0, isOverride: false, available: false, anyAvailable: false };
   }
 
+  const fee = deliveryType === 'home' ? rate.homePrice : rate.deskPrice;
+  const anyAvailable = rate.homePrice > 0 || rate.deskPrice > 0;
   return {
-    fee: deliveryType === 'home' ? rate.homePrice : rate.deskPrice,
+    fee: Math.max(0, fee),
     isOverride: false,
+    available: fee > 0,
+    anyAvailable,
   };
+}
+
+export function normalizeAlgerianPhone(raw: string): string {
+  const digits = String(raw || '').replace(/[^\d+]/g, '');
+  if (digits.startsWith('+213')) {
+    return `0${digits.slice(4)}`;
+  }
+  if (digits.startsWith('00213')) {
+    return `0${digits.slice(5)}`;
+  }
+  return digits.replace(/\+/g, '');
+}
+
+export function isValidAlgerianMobile(phone: string): boolean {
+  const normalized = normalizeAlgerianPhone(phone);
+  return /^0[567]\d{8}$/.test(normalized);
+}
+
+export function getOrderCooldownRemainingSeconds(): number {
+  try {
+    const raw = localStorage.getItem(ORDER_COOLDOWN_KEY);
+    if (!raw) return 0;
+    const lastTs = Number(raw);
+    if (!Number.isFinite(lastTs)) return 0;
+    const elapsed = Date.now() - lastTs;
+    if (elapsed >= ORDER_COOLDOWN_MS) return 0;
+    return Math.ceil((ORDER_COOLDOWN_MS - elapsed) / 1000);
+  } catch {
+    return 0;
+  }
+}
+
+export function recordOrderSubmissionTimestamp(): void {
+  try {
+    localStorage.setItem(ORDER_COOLDOWN_KEY, String(Date.now()));
+  } catch {
+    // Ignore storage errors
+  }
 }

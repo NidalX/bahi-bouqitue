@@ -4,8 +4,10 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  CloudUpload,
   Database,
   FileDown,
+  ImagePlus,
   LogOut,
   MapPin,
   Package,
@@ -28,6 +30,7 @@ import {
   deleteOrdersFromFirestore,
   deleteProductFromFirestore,
   migrateStoreJsonToFirebase,
+  saveCloudinarySettingsToFirestore,
   saveDeliveryConfigToFirestore,
   saveOrderEcotrackInfoInFirestore,
   saveProductToFirestore,
@@ -35,7 +38,7 @@ import {
   subscribeAdminAllCollections,
   subscribeAdminOrders,
   updateOrderStatusInFirestore,
-  uploadProductImageWithFallback,
+  uploadProductImageToCloudinary,
   type MigrationReport,
 } from '../services/firebaseStore';
 import type {
@@ -53,8 +56,14 @@ import type {
   WilayaRegion,
 } from '../types/store';
 import { SIZES } from '../types/store';
+import {
+  dataUrlToBlob,
+  getCloudinaryConfig,
+  saveLocalCloudinaryConfig,
+} from '../utils/cloudinary';
 import { formatDzd, getTotalProductStock } from '../utils/delivery';
 import { exportOrdersToPdf } from '../utils/ordersPdf';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AdminDashboardProps {
   products: Product[];
@@ -103,48 +112,6 @@ const COLOR_PRESETS = [
   'عنابي',
 ];
 
-function resizeImageToBlob(file: File): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('تعذر قراءة الصورة'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => resolve(file);
-      img.onload = () => {
-        const maxDim = 800;
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          const ratio = Math.min(maxDim / width, maxDim / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(file);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        canvas.toBlob(
-          (blob) => {
-            if (blob) {
-              resolve(blob);
-            } else {
-              resolve(file);
-            }
-          },
-          'image/jpeg',
-          0.78
-        );
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
 export function AdminDashboard({
   products,
   offices,
@@ -179,6 +146,13 @@ export function AdminDashboard({
 
   // Ecotrack integration state
   const [ecotrackBusyOrderId, setEcotrackBusyOrderId] = useState<string | null>(null);
+  const [ecotrackCheck, setEcotrackCheck] = useState<{
+    loading: boolean;
+    configured?: boolean;
+    valid?: boolean;
+    wilayasCount?: number;
+    message?: string;
+  }>({ loading: false });
   const [ecotrackAutoSendOnConfirm, setEcotrackAutoSendOnConfirm] = useState<boolean>(() => {
     try {
       return localStorage.getItem('bahi_ecotrack_auto_confirm') === '1';
@@ -191,6 +165,17 @@ export function AdminDashboard({
     communes: string[];
     selectedCommune: string;
   } | null>(null);
+
+  // Cloudinary & Base64 migration state
+  const initialCloudinary = useMemo(() => getCloudinaryConfig(null), []);
+  const [cloudinaryCloudName, setCloudinaryCloudName] = useState(initialCloudinary.cloudName);
+  const [cloudinaryUploadPreset, setCloudinaryUploadPreset] = useState(
+    initialCloudinary.uploadPreset
+  );
+  const [savingCloudinaryConfig, setSavingCloudinaryConfig] = useState(false);
+  const [cloudinaryNotice, setCloudinaryNotice] = useState('');
+  const [convertingBase64, setConvertingBase64] = useState(false);
+  const [base64ConversionProgress, setBase64ConversionProgress] = useState('');
 
   // Products state
   const [localProducts, setLocalProducts] = useState<Product[]>(products);
@@ -308,14 +293,46 @@ export function AdminDashboard({
       }
       if (partial.settings !== undefined) {
         setStoreSettings(partial.settings);
+        const resolved = getCloudinaryConfig(partial.settings);
+        if (resolved.cloudName) {
+          setCloudinaryCloudName((prev) => prev || resolved.cloudName);
+        }
+        if (resolved.uploadPreset) {
+          setCloudinaryUploadPreset((prev) => prev || resolved.uploadPreset);
+        }
       }
     });
 
+    let active = true;
+    getAuthToken()
+      .then((token) => {
+        if (!token || !active) return null;
+        return fetch('/api/ecotrack', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      })
+      .then(async (res) => {
+        if (!res || !active) return;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) return;
+        const data = (await res.json()) as { configured?: boolean };
+        if (active) {
+          setEcotrackCheck((prev) => ({
+            ...prev,
+            configured: Boolean(data.configured),
+          }));
+        }
+      })
+      .catch(() => {
+        // Ignore silent status check
+      });
+
     return () => {
+      active = false;
       unsubOrders();
       unsubAll();
     };
-  }, [authReady, isAdmin]);
+  }, [authReady, isAdmin, getAuthToken]);
 
   // Orders handlers
   const filteredOrders = useMemo(() => {
@@ -337,6 +354,50 @@ export function AdminDashboard({
       localStorage.setItem('bahi_ecotrack_auto_confirm', enabled ? '1' : '0');
     } catch {
       // Ignore storage failures
+    }
+  };
+
+  const handleVerifyEcotrackConnection = async () => {
+    setEcotrackCheck({ loading: true });
+    setErrorBanner('');
+    try {
+      const token = await getAuthToken();
+      if (!token) {
+        throw new Error('يرجى إعادة تسجيل الدخول بحساب الإدارة');
+      }
+      const res = await fetch('/api/ecotrack', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action: 'verify' }),
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('application/json')) {
+        throw new Error('خدمة Ecotrack غير متاحة على الخادم حالياً');
+      }
+      const data = (await res.json()) as {
+        configured?: boolean;
+        valid?: boolean;
+        wilayasCount?: number;
+        message?: string;
+        error?: string;
+      };
+      setEcotrackCheck({
+        loading: false,
+        configured: data.configured ?? false,
+        valid: Boolean(data.valid),
+        wilayasCount: data.wilayasCount,
+        message: data.error || data.message,
+      });
+    } catch (err) {
+      setEcotrackCheck({
+        loading: false,
+        configured: false,
+        valid: false,
+        message: err instanceof Error ? err.message : 'تعذر التحقق من Ecotrack',
+      });
     }
   };
 
@@ -623,21 +684,73 @@ export function AdminDashboard({
     }
   };
 
-  // Image upload (tries Firebase Storage first, falls back cleanly to authenticated Express /uploads)
+  const cloudinaryReady = Boolean(cloudinaryCloudName.trim() && cloudinaryUploadPreset.trim());
+
+  const base64Stats = useMemo(() => {
+    let productsWithBase64 = 0;
+    let totalBase64Images = 0;
+    for (const p of localProducts) {
+      let has = false;
+      if (typeof p.image === 'string' && p.image.startsWith('data:image/')) {
+        totalBase64Images += 1;
+        has = true;
+      }
+      if (Array.isArray(p.galleryImages)) {
+        for (const g of p.galleryImages) {
+          if (typeof g === 'string' && g.startsWith('data:image/')) {
+            totalBase64Images += 1;
+            has = true;
+          }
+        }
+      }
+      if (has) productsWithBase64 += 1;
+    }
+    return { productsWithBase64, totalBase64Images };
+  }, [localProducts]);
+
+  const handleSaveCloudinarySettings = async () => {
+    const cloudName = cloudinaryCloudName.trim();
+    const uploadPreset = cloudinaryUploadPreset.trim();
+    if (!cloudName || !uploadPreset) {
+      setErrorBanner('يرجى إدخال كل من Cloud Name و Upload Preset (Unsigned) قبل الحفظ.');
+      return;
+    }
+    setSavingCloudinaryConfig(true);
+    setErrorBanner('');
+    setCloudinaryNotice('');
+    try {
+      saveLocalCloudinaryConfig(cloudName, uploadPreset);
+      await saveCloudinarySettingsToFirestore(cloudName, uploadPreset);
+      setCloudinaryNotice('تم حفظ إعدادات Cloudinary بنجاح. يمكنك الآن رفع الصور مباشرة.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'تعذر حفظ إعدادات Cloudinary');
+    } finally {
+      setSavingCloudinaryConfig(false);
+    }
+  };
+
+  // Direct compressed browser upload to Cloudinary (never saves Base64 into Firestore)
   const uploadImageFile = async (
     productId: string,
     file: File
   ): Promise<string | null> => {
+    const cloudName = cloudinaryCloudName.trim();
+    const uploadPreset = cloudinaryUploadPreset.trim();
+    if (!cloudName || !uploadPreset) {
+      setErrorBanner(
+        'يرجى إدخال وحفظ Cloud Name و Upload Preset لخدمة Cloudinary أعلاه قبل رفع الصور.'
+      );
+      return null;
+    }
+
     setUploadingId(productId);
     setErrorBanner('');
     try {
-      const blob = await resizeImageToBlob(file);
-      const authToken = await getAuthToken();
-      const { url } = await uploadProductImageWithFallback({
-        productId,
-        fileBlob: blob,
+      const { url } = await uploadProductImageToCloudinary({
+        fileBlob: file,
+        cloudName,
+        uploadPreset,
         fileName: file.name,
-        authToken,
       });
       return url;
     } catch (err) {
@@ -646,6 +759,99 @@ export function AdminDashboard({
       return null;
     } finally {
       setUploadingId(null);
+    }
+  };
+
+  const handleConvertBase64ToCloudinary = async () => {
+    const cloudName = cloudinaryCloudName.trim();
+    const uploadPreset = cloudinaryUploadPreset.trim();
+    if (!cloudName || !uploadPreset) {
+      setErrorBanner(
+        'يرجى إدخال وحفظ Cloud Name و Upload Preset لخدمة Cloudinary أولاً قبل تحويل الصور القديمة.'
+      );
+      return;
+    }
+
+    const targets = localProducts.filter(
+      (p) =>
+        (typeof p.image === 'string' && p.image.startsWith('data:image/')) ||
+        (Array.isArray(p.galleryImages) &&
+          p.galleryImages.some((g) => typeof g === 'string' && g.startsWith('data:image/')))
+    );
+
+    if (targets.length === 0) {
+      setCloudinaryNotice('جميع صور المنتجات تستخدم روابط قصيرة بالفعل.');
+      return;
+    }
+
+    setConvertingBase64(true);
+    setErrorBanner('');
+    setCloudinaryNotice('');
+    let convertedImages = 0;
+
+    try {
+      for (let idx = 0; idx < targets.length; idx++) {
+        const prod = targets[idx];
+        setBase64ConversionProgress(
+          `جاري تحويل صور «${prod.name}» (${idx + 1}/${targets.length})...`
+        );
+
+        let nextImage = prod.image;
+        if (typeof prod.image === 'string' && prod.image.startsWith('data:image/')) {
+          const blob = await dataUrlToBlob(prod.image);
+          const uploaded = await uploadProductImageToCloudinary({
+            fileBlob: blob,
+            cloudName,
+            uploadPreset,
+            fileName: `${prod.id}_main.jpg`,
+          });
+          nextImage = uploaded.url;
+          convertedImages += 1;
+        }
+
+        let nextGallery = Array.isArray(prod.galleryImages) ? [...prod.galleryImages] : [];
+        if (nextGallery.some((g) => typeof g === 'string' && g.startsWith('data:image/'))) {
+          const updatedGallery: string[] = [];
+          for (let gIdx = 0; gIdx < nextGallery.length; gIdx++) {
+            const g = nextGallery[gIdx];
+            if (typeof g === 'string' && g.startsWith('data:image/')) {
+              const gBlob = await dataUrlToBlob(g);
+              const uploadedG = await uploadProductImageToCloudinary({
+                fileBlob: gBlob,
+                cloudName,
+                uploadPreset,
+                fileName: `${prod.id}_gallery_${gIdx + 1}.jpg`,
+              });
+              updatedGallery.push(uploadedG.url);
+              convertedImages += 1;
+            } else if (g) {
+              updatedGallery.push(g);
+            }
+          }
+          nextGallery = updatedGallery;
+        }
+
+        const updatedProd: Product = {
+          ...prod,
+          image: nextImage,
+          galleryImages: nextGallery,
+        };
+        await saveProductToFirestore(updatedProd);
+        setLocalProducts((prev) =>
+          prev.map((item) => (item.id === prod.id ? updatedProd : item))
+        );
+      }
+
+      setCloudinaryNotice(
+        `تم تحويل ${convertedImages} صورة قديمة من Base64 إلى روابط Cloudinary قصيرة وتحديث Firestore بنجاح.`
+      );
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : 'تعذر إكمال تحويل الصور القديمة إلى Cloudinary'
+      );
+    } finally {
+      setConvertingBase64(false);
+      setBase64ConversionProgress('');
     }
   };
 
@@ -974,6 +1180,10 @@ export function AdminDashboard({
         adminUid: user.uid,
         adminEmail: user.email || '',
         migrateImagesToStorage,
+        cloudinaryConfig: {
+          cloudName: cloudinaryCloudName,
+          uploadPreset: cloudinaryUploadPreset,
+        },
         onProgress: (msg) => setMigrationProgress(msg),
       });
       setMigrationReport(report);
@@ -1042,6 +1252,13 @@ export function AdminDashboard({
             <ShieldCheck className="h-4 w-4 text-[#E4BE8D]" />
             <span>تسجيل الدخول عبر Google</span>
           </button>
+
+          <div className="pt-2 border-t border-black/8 flex items-center justify-between gap-2">
+            <span className="text-[11px] text-[#64676E]">
+              أضف اختصاراً لفتح لوحة الإدارة مباشرة من شاشة الهاتف:
+            </span>
+            <PWAInstallButton />
+          </div>
         </div>
       </div>
     );
@@ -1101,6 +1318,7 @@ export function AdminDashboard({
           </div>
 
           <div className="flex items-center gap-1.5 lg:hidden shrink-0">
+            <PWAInstallButton compact />
             <button
               type="button"
               onClick={signOutUser}
@@ -1178,6 +1396,7 @@ export function AdminDashboard({
         </nav>
 
         <div className="hidden lg:flex items-center gap-2">
+          <PWAInstallButton />
           <button
             type="button"
             onClick={signOutUser}
@@ -1271,9 +1490,45 @@ export function AdminDashboard({
               </div>
 
               <div className="rounded-xl bg-white border border-black/8 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="flex items-center gap-2 font-bold text-[#141518]">
-                  <Truck className="h-4 w-4 text-[#141518] shrink-0" />
-                  <span>شحن World Express (Ecotrack)</span>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex items-center gap-2 font-bold text-[#141518]">
+                    <Truck className="h-4 w-4 text-[#141518] shrink-0" />
+                    <span>شحن World Express (Ecotrack)</span>
+                  </div>
+
+                  {ecotrackCheck.valid === true ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-[#F2F7F4] border border-[#1E6F4E]/25 px-2 py-0.5 text-[11px] font-semibold text-[#1E6F4E]">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>
+                        متصل ({ecotrackCheck.wilayasCount ? `${ecotrackCheck.wilayasCount} ولاية` : 'صالح'})
+                      </span>
+                    </span>
+                  ) : ecotrackCheck.valid === false ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-[#FDF2F2] border border-[#C53030]/25 px-2 py-0.5 text-[11px] font-semibold text-[#9B1C1C]">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      <span>{ecotrackCheck.message || 'يرجى ضبط ECOTRACK_API_TOKEN على الخادم'}</span>
+                    </span>
+                  ) : ecotrackCheck.configured === false ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-[#FDF8F1] border border-[#D2A773] px-2 py-0.5 text-[11px] font-semibold text-[#7A5326]">
+                      <span>ECOTRACK_API_TOKEN غير مضاف في متغيرات الخادم</span>
+                    </span>
+                  ) : ecotrackCheck.configured === true ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-[#F2F7F4] border border-[#1E6F4E]/25 px-2 py-0.5 text-[11px] font-semibold text-[#1E6F4E]">
+                      <span>مفتاح الخادم مهيأ</span>
+                    </span>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    disabled={ecotrackCheck.loading}
+                    onClick={handleVerifyEcotrackConnection}
+                    className="inline-flex items-center gap-1 rounded-lg border border-black/14 bg-[#FAF9F7] px-2.5 py-1 text-[11px] font-semibold text-[#141518] hover:bg-black/5 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${ecotrackCheck.loading ? 'animate-spin' : ''}`}
+                    />
+                    <span>{ecotrackCheck.loading ? 'جاري الفحص...' : 'فحص الاتصال'}</span>
+                  </button>
                 </div>
 
                 <label className="touch-manipulation inline-flex items-center gap-2 cursor-pointer select-none">
@@ -1595,7 +1850,8 @@ export function AdminDashboard({
                     إدارة القطع الرجالية والمخزون (S – XXL)
                   </h2>
                   <p className="text-xs sm:text-sm text-[#5C5E64]">
-                    أضف قطعاً جديدة وارفع صورها مع ضبط الكمية لكل مقاس من S إلى XXL والألوان المتوفرة.
+                    ارفع صور القطع مباشرة إلى Cloudinary بروابط قصيرة (تستهلك وحدة قراءة واحدة فقط في
+                    Firestore).
                   </p>
                 </div>
                 <button
@@ -1606,6 +1862,107 @@ export function AdminDashboard({
                   <Plus className="h-4 w-4" />
                   <span>{showNewProductForm ? 'إلغاء الإضافة' : 'إضافة قطعة جديدة'}</span>
                 </button>
+              </div>
+
+              {/* Cloudinary Unsigned Upload Settings & Base64 Migration Card */}
+              <div className="rounded-2xl bg-white border border-black/10 p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CloudUpload className="h-4 w-4 text-[#946B3B] shrink-0" />
+                    <div>
+                      <h3 className="text-sm font-bold text-[#141518]">
+                        إعدادات رفع الصور السريع (Cloudinary Unsigned)
+                      </h3>
+                      <p className="text-[11px] text-[#64676E]">
+                        يضغط الصور في المتصفح (حد أقصى 1200px) ويرفعها مباشرة بدون حفظ Base64 داخل
+                        Firestore.
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                      cloudinaryReady
+                        ? 'bg-[#F2F7F4] border border-[#1E6F4E]/25 text-[#1E6F4E]'
+                        : 'bg-[#FDF8F1] border border-[#D2A773] text-[#7A5326]'
+                    }`}
+                  >
+                    {cloudinaryReady ? 'جاهز للرفع المباشر' : 'بانتظار Cloud Name و Upload Preset'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                  <label className="sm:col-span-4 block space-y-1">
+                    <span className="text-xs font-semibold text-[#4A4C52]">Cloud Name</span>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={cloudinaryCloudName}
+                      onChange={(e) => setCloudinaryCloudName(e.target.value)}
+                      placeholder="مثال: bahi-boutique"
+                      className="w-full h-10 rounded-lg border border-black/15 px-3 text-xs font-mono-num text-left"
+                    />
+                  </label>
+                  <label className="sm:col-span-5 block space-y-1">
+                    <span className="text-xs font-semibold text-[#4A4C52]">
+                      Upload Preset (من نوع Unsigned)
+                    </span>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={cloudinaryUploadPreset}
+                      onChange={(e) => setCloudinaryUploadPreset(e.target.value)}
+                      placeholder="مثال: bahi_unsigned"
+                      className="w-full h-10 rounded-lg border border-black/15 px-3 text-xs font-mono-num text-left"
+                    />
+                  </label>
+                  <div className="sm:col-span-3">
+                    <button
+                      type="button"
+                      disabled={savingCloudinaryConfig}
+                      onClick={handleSaveCloudinarySettings}
+                      className="w-full h-10 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#141518] px-4 text-xs font-semibold text-white hover:bg-[#272930] disabled:opacity-60 cursor-pointer"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      <span>
+                        {savingCloudinaryConfig ? 'جاري الحفظ...' : 'حفظ إعدادات الرفع'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {cloudinaryNotice && (
+                  <div className="rounded-lg bg-[#F2F7F4] border border-[#1E6F4E]/25 px-3.5 py-2 text-xs font-semibold text-[#1E6F4E]">
+                    {cloudinaryNotice}
+                  </div>
+                )}
+
+                {base64Stats.totalBase64Images > 0 && (
+                  <div className="rounded-xl bg-[#FDF8F1] border border-[#D2A773] p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5 text-xs text-[#7A5326]">
+                      <p className="font-bold">
+                        تم رصد {base64Stats.totalBase64Images} صورة قديمة بصيغة Base64 (في{' '}
+                        {base64Stats.productsWithBase64} منتج)
+                      </p>
+                      <p className="text-[11px]">
+                        تحويلها إلى روابط Cloudinary يخفض استهلاك قراءات Firestore من ~40 وحدة إلى
+                        وحدة واحدة لكل زائر.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={convertingBase64 || !cloudinaryReady}
+                      onClick={handleConvertBase64ToCloudinary}
+                      className="inline-flex items-center gap-2 rounded-lg bg-[#946B3B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#7A5326] disabled:opacity-50 cursor-pointer"
+                    >
+                      <CloudUpload className="h-4 w-4" />
+                      <span>
+                        {convertingBase64
+                          ? base64ConversionProgress || 'جاري التحويل...'
+                          : `تحويل الصور القديمة إلى Cloudinary (${base64Stats.totalBase64Images})`}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {showNewProductForm && (
@@ -1657,7 +2014,7 @@ export function AdminDashboard({
 
                     <div className="space-y-1">
                       <span className="block text-xs font-semibold">
-                        صورة القطعة (رفع لـ Firebase Storage أو اختيار جاهز)
+                        الصورة الرئيسية (رفع إلى Cloudinary أو اختيار جاهز)
                       </span>
                       <div className="flex flex-wrap items-center gap-2.5">
                         <img
@@ -1668,7 +2025,7 @@ export function AdminDashboard({
                         <label className="inline-flex items-center gap-2 h-10 rounded-lg border border-black/20 bg-[#FAF9F7] px-3.5 text-xs font-semibold text-[#141518] hover:bg-black/5 cursor-pointer whitespace-nowrap">
                           <Upload className="h-4 w-4" />
                           <span>
-                            {uploadingId === newProductId ? 'جاري الرفع...' : 'رفع صورة من الجهاز'}
+                            {uploadingId === newProductId ? 'جاري الرفع...' : 'رفع صورة من الهاتف'}
                           </span>
                           <input
                             type="file"
@@ -1676,6 +2033,7 @@ export function AdminDashboard({
                             className="hidden"
                             onChange={async (e) => {
                               const file = e.target.files?.[0];
+                              e.target.value = '';
                               if (!file) return;
                               const url = await uploadImageFile(newProductId, file);
                               if (url) {
@@ -1697,7 +2055,7 @@ export function AdminDashboard({
                           }}
                           className="flex-1 min-w-[160px] h-10 rounded-lg border border-black/15 px-2.5 text-xs"
                         >
-                          <option value="">صورة مرفوعة على Storage</option>
+                          <option value="">صورة مرفوعة على Cloudinary</option>
                           {IMAGE_PRESETS.map((img) => (
                             <option key={img.url} value={img.url}>
                               {img.label}
@@ -1706,6 +2064,72 @@ export function AdminDashboard({
                         </select>
                       </div>
                     </div>
+                  </div>
+
+                  {/* Additional Gallery Images for New Product */}
+                  <div className="space-y-2 pt-1 border-t border-black/8">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#141518]">
+                        صور إضافية للمعرض (galleryImages — اختياري)
+                      </span>
+                      <label className="inline-flex items-center gap-1.5 rounded-lg border border-black/15 bg-[#FAF9F7] px-3 py-1.5 text-xs font-semibold text-[#141518] hover:bg-black/5 cursor-pointer">
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        <span>
+                          {uploadingId === `${newProductId}-gallery`
+                            ? 'جاري رفع الصور...'
+                            : 'إضافة صور للمعرض'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          className="hidden"
+                          onChange={async (e) => {
+                            const files = Array.from(e.target.files || []);
+                            e.target.value = '';
+                            if (!files.length) return;
+                            const uploadedUrls: string[] = [];
+                            for (const f of files.slice(0, 6)) {
+                              const url = await uploadImageFile(`${newProductId}-gallery`, f);
+                              if (url) uploadedUrls.push(url);
+                            }
+                            if (uploadedUrls.length > 0) {
+                              setNewProduct((prev) => ({
+                                ...prev,
+                                galleryImages: [...prev.galleryImages, ...uploadedUrls].slice(0, 10),
+                              }));
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    {newProduct.galleryImages.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {newProduct.galleryImages.map((gUrl, idx) => (
+                          <div key={`${gUrl}-${idx}`} className="relative">
+                            <img
+                              src={gUrl}
+                              alt={`صورة إضافية ${idx + 1}`}
+                              className="h-14 w-14 rounded-lg object-cover border border-black/10"
+                            />
+                            <button
+                              type="button"
+                              aria-label="حذف الصورة"
+                              onClick={() =>
+                                setNewProduct((prev) => ({
+                                  ...prev,
+                                  galleryImages: prev.galleryImages.filter((_, i) => i !== idx),
+                                }))
+                              }
+                              className="absolute -top-1.5 -left-1.5 h-5 w-5 rounded-full bg-[#8A2E2E] text-white flex items-center justify-center shadow"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5 max-w-xl">
@@ -1838,6 +2262,7 @@ export function AdminDashboard({
                               className="hidden"
                               onChange={async (e) => {
                                 const file = e.target.files?.[0];
+                                e.target.value = '';
                                 if (!file) return;
                                 const url = await uploadImageFile(prod.id, file);
                                 if (url) {
@@ -1848,9 +2273,14 @@ export function AdminDashboard({
                               }}
                             />
                           </label>
+                          {prod.image.startsWith('data:image/') && (
+                            <span className="text-[10px] font-semibold text-[#946B3B] text-center max-w-[115px] leading-tight">
+                              صورة Base64 قديمة — أعد رفعها أو حوّلها أعلاه
+                            </span>
+                          )}
                           {prod.image.startsWith('/uploads/') && (
                             <span className="text-[10px] font-semibold text-[#9B1C1C] text-center max-w-[115px] leading-tight">
-                              أعد رفع الصورة واضغط حفظ لتظهر على Vercel
+                              أعد رفع الصورة واضغط حفظ
                             </span>
                           )}
                         </div>
@@ -2012,6 +2442,86 @@ export function AdminDashboard({
                             إضافة
                           </button>
                         </div>
+                      </div>
+
+                      {/* Product Gallery Images Row */}
+                      <div className="pt-3 border-t border-black/6 flex flex-wrap items-center gap-2.5">
+                        <span className="text-xs font-semibold text-[#5C5E64]">صور المعرض:</span>
+                        {(prod.galleryImages || []).map((gUrl, gIdx) => (
+                          <div key={`${prod.id}-g-${gIdx}`} className="relative">
+                            <img
+                              src={gUrl}
+                              alt={`${prod.name} ${gIdx + 1}`}
+                              referrerPolicy="no-referrer"
+                              className="h-12 w-12 rounded-lg object-cover border border-black/10"
+                            />
+                            <button
+                              type="button"
+                              aria-label="حذف الصورة من المعرض"
+                              onClick={() =>
+                                setLocalProducts((prev) =>
+                                  prev.map((p) =>
+                                    p.id === prod.id
+                                      ? {
+                                          ...p,
+                                          galleryImages: (p.galleryImages || []).filter(
+                                            (_, idx) => idx !== gIdx
+                                          ),
+                                        }
+                                      : p
+                                  )
+                                )
+                              }
+                              className="absolute -top-1.5 -left-1.5 h-4 w-4 rounded-full bg-[#8A2E2E] text-white flex items-center justify-center shadow"
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        ))}
+                        <label className="inline-flex items-center gap-1 rounded-lg border border-black/14 bg-[#FAF9F7] px-2.5 py-1.5 text-[11px] font-semibold text-[#141518] hover:bg-black/5 cursor-pointer">
+                          <ImagePlus className="h-3.5 w-3.5" />
+                          <span>
+                            {uploadingId === `${prod.id}-gallery`
+                              ? 'جاري الرفع...'
+                              : 'إضافة صور للمعرض'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            className="hidden"
+                            onChange={async (e) => {
+                              const files = Array.from(e.target.files || []);
+                              e.target.value = '';
+                              if (!files.length) return;
+                              const uploaded: string[] = [];
+                              for (const f of files.slice(0, 6)) {
+                                const url = await uploadImageFile(`${prod.id}-gallery`, f);
+                                if (url) uploaded.push(url);
+                              }
+                              if (uploaded.length > 0) {
+                                setLocalProducts((prev) =>
+                                  prev.map((p) =>
+                                    p.id === prod.id
+                                      ? {
+                                          ...p,
+                                          galleryImages: [
+                                            ...(p.galleryImages || []),
+                                            ...uploaded,
+                                          ].slice(0, 10),
+                                        }
+                                      : p
+                                  )
+                                );
+                              }
+                            }}
+                          />
+                        </label>
+                        {(prod.galleryImages || []).some((g) => g.startsWith('data:image/')) && (
+                          <span className="text-[11px] font-semibold text-[#946B3B]">
+                            تحتوي على صور Base64 قديمة
+                          </span>
+                        )}
                       </div>
                     </div>
                   );
@@ -2561,7 +3071,7 @@ export function AdminDashboard({
                     checked={migrateImagesToStorage}
                     onChange={(e) => setMigrateImagesToStorage(e.target.checked)}
                   />
-                  <span>رفع صور المنتجات الحالية تلقائياً إلى Firebase Storage وتحديث روابطها</span>
+                  <span>رفع صور المنتجات الحالية تلقائياً إلى Cloudinary وتحديث روابطها</span>
                 </label>
 
                 {migrationError && (
@@ -2595,7 +3105,8 @@ export function AdminDashboard({
                     <div className="flex items-center gap-2 text-sm font-bold text-[#1E6F4E]">
                       <CheckCircle2 className="h-5 w-5" />
                       <span>
-                        اكتمل الترحيل بنجاح — تم رفع {migrationReport.imagesMigrated} صورة إلى Storage
+                        اكتمل الترحيل بنجاح — تم رفع {migrationReport.imagesMigrated} صورة إلى
+                        Cloudinary
                       </span>
                     </div>
 
@@ -2647,19 +3158,14 @@ export function AdminDashboard({
                     {migrationReport.storageWarnings.length > 0 && (
                       <div className="rounded-xl bg-[#FDF8F1] border border-[#D2A773] p-4 text-xs space-y-1 text-[#7A5326]">
                         <p className="font-bold">
-                          تنبيه Firebase Storage (تم الإبقاء على الروابط الأصلية للصور التالية):
+                          تنبيه رفع الصور إلى Cloudinary (تم الإبقاء على الروابط الأصلية للصور
+                          التالية):
                         </p>
                         {migrationReport.storageWarnings.map((w, idx) => (
                           <p key={idx} dir="ltr" className="font-mono-num">
                             {w}
                           </p>
                         ))}
-                        <p className="pt-1">
-                          لنشر قواعد التخزين والسماح برفع الصور من لوحة التحكم، نفّذ الأمر:{' '}
-                          <code dir="ltr" className="font-mono-num bg-white px-1.5 py-0.5 rounded">
-                            firebase deploy --only storage
-                          </code>
-                        </p>
                       </div>
                     )}
                   </div>
