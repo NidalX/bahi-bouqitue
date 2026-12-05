@@ -1,46 +1,43 @@
 import { initializeApp } from 'firebase/app';
+import { GoogleAuthProvider, getAuth } from 'firebase/auth';
 import {
-  ReCaptchaV3Provider,
-  getToken as getAppCheckTokenFromSdk,
-  initializeAppCheck,
-  type AppCheck,
-} from 'firebase/app-check';
-import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
 
-export const app = initializeApp(firebaseConfig);
-
-const recaptchaSiteKey = String(
-  import.meta.env.VITE_RECAPTCHA_SITE_KEY || firebaseConfig.recaptchaSiteKey || ''
-).trim();
-
-let appCheckInstance: AppCheck | null = null;
-if (typeof window !== 'undefined' && recaptchaSiteKey) {
-  try {
-    appCheckInstance = initializeAppCheck(app, {
-      provider: new ReCaptchaV3Provider(recaptchaSiteKey),
-      isTokenAutoRefreshEnabled: true,
-    });
-  } catch {
-    appCheckInstance = null;
-  }
+const app = initializeApp(firebaseConfig);
+let firestoreDb: Firestore;
+try {
+  firestoreDb = initializeFirestore(
+    app,
+    { experimentalAutoDetectLongPolling: true },
+    firebaseConfig.firestoreDatabaseId
+  );
+} catch {
+  firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 }
+export const db = firestoreDb;
+export const auth = getAuth(app);
+export const storage = getStorage(app);
+storage.maxUploadRetryTime = 3500;
+storage.maxOperationRetryTime = 3500;
+export const googleProvider = new GoogleAuthProvider();
 
-export async function getOptionalAppCheckToken(): Promise<string | null> {
-  if (!appCheckInstance) return null;
-  try {
-    const res = await getAppCheckTokenFromSdk(appCheckInstance, false);
-    return res.token || null;
-  } catch {
-    return null;
-  }
+export const BOOTSTRAPPED_ADMIN_EMAILS = [
+  'mohnidal05@gmail.com',
+  'bahiisd798@gmail.com',
+] as const;
+
+export function isAllowedAdminEmail(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  return BOOTSTRAPPED_ADMIN_EMAILS.some((allowed) => allowed === normalized);
 }
-
-export const db = initializeFirestore(
-  app,
-  { experimentalAutoDetectLongPolling: true },
-  firebaseConfig.firestoreDatabaseId
-);
 
 export enum OperationType {
   CREATE = 'create',
@@ -68,24 +65,6 @@ export interface FirestoreErrorInfo {
   };
 }
 
-interface AuthUserSnapshot {
-  uid: string;
-  email: string | null;
-  emailVerified: boolean;
-  isAnonymous: boolean;
-  tenantId: string | null;
-  providerData: Array<{
-    providerId: string | null;
-    email: string | null;
-  }>;
-}
-
-let activeAuthSnapshot: AuthUserSnapshot | null = null;
-
-export function setAuthUserContext(user: AuthUserSnapshot | null): void {
-  activeAuthSnapshot = user;
-}
-
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -94,13 +73,13 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: activeAuthSnapshot?.uid ?? null,
-      email: activeAuthSnapshot?.email ?? null,
-      emailVerified: activeAuthSnapshot?.emailVerified ?? null,
-      isAnonymous: activeAuthSnapshot?.isAnonymous ?? null,
-      tenantId: activeAuthSnapshot?.tenantId ?? null,
+      userId: auth.currentUser?.uid ?? null,
+      email: auth.currentUser?.email ?? null,
+      emailVerified: auth.currentUser?.emailVerified ?? null,
+      isAnonymous: auth.currentUser?.isAnonymous ?? null,
+      tenantId: auth.currentUser?.tenantId ?? null,
       providerInfo:
-        activeAuthSnapshot?.providerData?.map((provider) => ({
+        auth.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -124,3 +103,5 @@ export async function testConnection(): Promise<boolean> {
     return true;
   }
 }
+
+void testConnection();

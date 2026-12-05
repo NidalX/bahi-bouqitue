@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AdminDashboard } from '../components/AdminDashboard';
-import { FirebaseProvider } from '../context/FirebaseContext';
 import { buildInitialStoreData } from '../data/initialStore';
 import type {
   DeliveryOffice,
@@ -20,15 +19,9 @@ interface StorePayload {
 
 interface AdminAppProps {
   onNavigateStore: () => void;
-  isStandaloneAdmin?: boolean;
-  storefrontUrl?: string;
 }
 
-export function AdminApp({
-  onNavigateStore,
-  isStandaloneAdmin = false,
-  storefrontUrl,
-}: AdminAppProps) {
+export function AdminApp({ onNavigateStore }: AdminAppProps) {
   const initial = useMemo(() => buildInitialStoreData(), []);
   const [fallbackData, setFallbackData] = useState<StorePayload>({
     products: initial.products,
@@ -41,10 +34,7 @@ export function AdminApp({
   useEffect(() => {
     let active = true;
     fetch('/api/store')
-      .then((res) => {
-        const ct = res.headers.get('content-type') || '';
-        return res.ok && ct.includes('application/json') ? res.json() : null;
-      })
+      .then((res) => (res.ok ? res.json() : null))
       .then((data: StorePayload | null) => {
         if (active && data && Array.isArray(data.products)) {
           setFallbackData({
@@ -65,17 +55,13 @@ export function AdminApp({
   }, []);
 
   return (
-    <FirebaseProvider>
-      <AdminDashboard
-        products={fallbackData.products}
-        offices={fallbackData.offices}
-        wilayas={fallbackData.wilayas}
-        municipalityOverrides={fallbackData.municipalityOverrides}
-        socials={fallbackData.socials}
-        isStandaloneAdmin={isStandaloneAdmin}
-        storefrontUrl={storefrontUrl}
-        onClose={onNavigateStore}
-      />
-    </FirebaseProvider>
+    <AdminDashboard
+      products={fallbackData.products}
+      offices={fallbackData.offices}
+      wilayas={fallbackData.wilayas}
+      municipalityOverrides={fallbackData.municipalityOverrides}
+      socials={fallbackData.socials}
+      onClose={onNavigateStore}
+    />
   );
 }

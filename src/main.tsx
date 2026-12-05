@@ -1,28 +1,13 @@
 import { createRoot } from 'react-dom/client';
-import { AdminApp } from './apps/AdminApp';
-import { ErrorBoundary } from './components/ErrorBoundary';
+import App from './App.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { FirebaseProvider } from './context/FirebaseContext.tsx';
 import './index.css';
-
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
-  });
-}
-
-const storefrontUrl = String(import.meta.env.VITE_STOREFRONT_URL || '').trim();
-
-function handleOpenStorefront() {
-  if (storefrontUrl) {
-    window.location.href = storefrontUrl;
-  }
-}
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
-    <AdminApp
-      isStandaloneAdmin
-      storefrontUrl={storefrontUrl || undefined}
-      onNavigateStore={handleOpenStorefront}
-    />
+    <FirebaseProvider>
+      <App />
+    </FirebaseProvider>
   </ErrorBoundary>
 );

@@ -4,40 +4,28 @@ import {
   doc,
   getDoc,
   getDocs,
-  limit,
   onSnapshot,
   orderBy,
   query,
   runTransaction,
   setDoc,
-  updateDoc,
   where,
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { OperationType, db, handleFirestoreError } from '../firebase';
-import { storage } from '../firebaseAdminClient';
+import { OperationType, db, handleFirestoreError, storage } from '../firebase';
 import type {
-  ColorStockMap,
   DeliveryOffice,
-  EcoTrackParcelConfig,
   MunicipalityOverride,
   Order,
   OrderStatus,
   Product,
-  SizeKey,
   SocialChannel,
   StoreData,
   StoreSettings,
   WilayaData,
 } from '../types/store';
-import { SIZES } from '../types/store';
-import {
-  computeTotalStockFromColorStocks,
-  isValidAlgerianMobile,
-  normalizeAlgerianPhone,
-} from '../utils/delivery';
 
 export interface PublicStoreSnapshot {
   products: Product[];
@@ -100,56 +88,24 @@ function buildProductFirestoreDoc(prod: Product): Product {
       ).slice(0, 20)
     : [];
 
-  const cleanMainImage = String(prod.image || '').slice(0, 400000);
-  const cleanGallery = Array.isArray(prod.galleryImages)
-    ? Array.from(
-        new Set(
-          prod.galleryImages
-            .map((u) => String(u || '').trim().slice(0, 400000))
-            .filter((u) => Boolean(u) && u !== cleanMainImage)
-        )
-      ).slice(0, 8)
-    : [];
-
-  let cleanColorStocks: ColorStockMap | undefined;
-  let finalStock: Record<SizeKey, number> = {
-    S: Math.max(0, Math.round(Number(prod.stock?.S ?? 0))),
-    M: Math.max(0, Math.round(Number(prod.stock?.M ?? 0))),
-    L: Math.max(0, Math.round(Number(prod.stock?.L ?? 0))),
-    XL: Math.max(0, Math.round(Number(prod.stock?.XL ?? 0))),
-    XXL: Math.max(0, Math.round(Number(prod.stock?.XXL ?? 0))),
-  };
-
-  if (cleanColors.length > 0 && prod.colorStocks && typeof prod.colorStocks === 'object') {
-    const map: ColorStockMap = {};
-    for (const clr of cleanColors) {
-      const raw = prod.colorStocks[clr];
-      if (!raw) continue;
-      map[clr] = {
-        S: Math.max(0, Math.round(Number(raw.S ?? 0))),
-        M: Math.max(0, Math.round(Number(raw.M ?? 0))),
-        L: Math.max(0, Math.round(Number(raw.L ?? 0))),
-        XL: Math.max(0, Math.round(Number(raw.XL ?? 0))),
-        XXL: Math.max(0, Math.round(Number(raw.XXL ?? 0))),
-      };
-    }
-    if (Object.keys(map).length > 0) {
-      cleanColorStocks = map;
-      finalStock = computeTotalStockFromColorStocks(map, cleanColors);
-    }
-  }
-
   return {
     id: sanitizeId(prod.id),
     name: String(prod.name || '').slice(0, 180),
     category: String(prod.category || 'ملابس رجالية').slice(0, 100),
     price: Math.max(0, Math.round(Number(prod.price || 0))),
     description: String(prod.description || '').slice(0, 1000),
-    image: cleanMainImage,
-    galleryImages: cleanGallery,
+    image: String(prod.image || '').slice(0, 400000),
+    galleryImages: Array.isArray(prod.galleryImages)
+      ? prod.galleryImages.slice(0, 10).map((u) => String(u).slice(0, 2048))
+      : [],
     colors: cleanColors,
-    ...(cleanColorStocks ? { colorStocks: cleanColorStocks } : {}),
-    stock: finalStock,
+    stock: {
+      S: Math.max(0, Math.round(Number(prod.stock?.S ?? 0))),
+      M: Math.max(0, Math.round(Number(prod.stock?.M ?? 0))),
+      L: Math.max(0, Math.round(Number(prod.stock?.L ?? 0))),
+      XL: Math.max(0, Math.round(Number(prod.stock?.XL ?? 0))),
+      XXL: Math.max(0, Math.round(Number(prod.stock?.XXL ?? 0))),
+    },
     published: prod.published !== false,
     featured: Boolean(prod.featured),
     updatedAt: new Date().toISOString(),
@@ -165,13 +121,56 @@ export async function fetchPublishedProductsFromFirestore(): Promise<Product[]> 
   }
 }
 
+export async function fetchPublicCatalogFromFirestore(
+  includeSocials = true
+): Promise<{ products: Product[]; socials?: SocialChannel[] }> {
+  try {
+    const productsPromise = getDocs(
+      query(collection(db, 'products'), where('published', '==', true))
+    );
+    const socialsPromise = includeSocials
+      ? getDocs(query(collection(db, 'socials'), where('active', '==', true)))
+      : Promise.resolve(null);
+
+    const [prodSnap, socSnap] = await Promise.all([productsPromise, socialsPromise]);
+    return {
+      products: sortProductsNewestFirst(prodSnap.docs.map((d) => d.data() as Product)),
+      ...(socSnap ? { socials: socSnap.docs.map((d) => d.data() as SocialChannel) } : {}),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'products');
+  }
+}
+
+export async function fetchDeliveryConfigFromFirestore(): Promise<{
+  offices: DeliveryOffice[];
+  wilayas: WilayaData[];
+  municipalityOverrides: MunicipalityOverride[];
+}> {
+  try {
+    const [offSnap, wilSnap, ovSnap] = await Promise.all([
+      getDocs(query(collection(db, 'deliveryOffices'), where('active', '==', true))),
+      getDocs(collection(db, 'wilayas')),
+      getDocs(collection(db, 'municipalityOverrides')),
+    ]);
+    return {
+      offices: offSnap.docs.map((d) => d.data() as DeliveryOffice),
+      wilayas: wilSnap.docs
+        .map((d) => d.data() as WilayaData)
+        .sort((a, b) => a.code.localeCompare(b.code)),
+      municipalityOverrides: ovSnap.docs.map((d) => d.data() as MunicipalityOverride),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'wilayas');
+  }
+}
+
 export function subscribePublicStoreData(
   onUpdate: (partial: Partial<PublicStoreSnapshot>) => void,
   onError?: (err: Error) => void
 ): () => void {
   const unsubs: Unsubscribe[] = [];
   let disposed = false;
-  let secondaryStarted = false;
 
   const handleErr = (err: unknown, op: OperationType, path: string) => {
     try {
@@ -183,9 +182,19 @@ export function subscribePublicStoreData(
     }
   };
 
-  const startSecondaryListeners = () => {
-    if (disposed || secondaryStarted) return;
-    secondaryStarted = true;
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'products'), where('published', '==', true)),
+      (snap) => {
+        const list = sortProductsNewestFirst(snap.docs.map((d) => d.data() as Product));
+        onUpdate({ products: list });
+      },
+      (err) => handleErr(err, OperationType.LIST, 'products')
+    )
+  );
+
+  const secondaryTimer = setTimeout(() => {
+    if (disposed) return;
 
     unsubs.push(
       onSnapshot(
@@ -242,287 +251,34 @@ export function subscribePublicStoreData(
         (err) => handleErr(err, OperationType.GET, 'settings/store')
       )
     );
-  };
-
-  // Prioritize loading products FIRST before opening secondary listeners (wilayas/offices/socials)
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'products'), where('published', '==', true)),
-      (snap) => {
-        const list = sortProductsNewestFirst(snap.docs.map((d) => d.data() as Product));
-        onUpdate({ products: list });
-        startSecondaryListeners();
-      },
-      (err) => {
-        handleErr(err, OperationType.LIST, 'products');
-        startSecondaryListeners();
-      }
-    )
-  );
-
-  // Safety fallback in case products snapshot takes long on slow networks
-  const fallbackTimer = setTimeout(startSecondaryListeners, 1800);
+  }, 120);
 
   return () => {
     disposed = true;
-    clearTimeout(fallbackTimer);
+    clearTimeout(secondaryTimer);
     for (const u of unsubs) u();
   };
 }
 
-const ADMIN_CACHE_KEY = 'bahi_admin_collections_cache_v1';
-const ADMIN_CATALOG_TTL_MS = 5 * 60 * 1000;
-const ADMIN_DELIVERY_TTL_MS = 6 * 60 * 60 * 1000;
-
-interface AdminCollectionsCache {
-  products?: Product[];
-  socials?: SocialChannel[];
-  settings?: StoreSettings | null;
-  catalogCachedAt?: number;
-  offices?: DeliveryOffice[];
-  wilayas?: WilayaData[];
-  municipalityOverrides?: MunicipalityOverride[];
-  deliveryCachedAt?: number;
-}
-
-function readAdminCache(): AdminCollectionsCache {
-  try {
-    const raw = localStorage.getItem(ADMIN_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as AdminCollectionsCache;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeAdminCachePatch(patch: Partial<AdminCollectionsCache>): void {
-  try {
-    const next: AdminCollectionsCache = { ...readAdminCache(), ...patch };
-    const serialized = JSON.stringify(next);
-    if (serialized.length <= 3_000_000) {
-      localStorage.setItem(ADMIN_CACHE_KEY, serialized);
-    } else {
-      const compact: AdminCollectionsCache = {
-        ...next,
-        products: next.products?.slice(0, 24),
-      };
-      localStorage.setItem(ADMIN_CACHE_KEY, JSON.stringify(compact));
-    }
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-function isQuotaError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  return /429|quota|resource[-_ ]exhausted/i.test(msg);
-}
-
-function formatAdminFirestoreError(err: unknown, fallbackMessage: string): Error {
-  if (isQuotaError(err)) {
-    return new Error(
-      'تم بلوغ حد القراءة اليومي المجاني في Firestore لهذا اليوم. يتم عرض البيانات المحفوظة مؤقتاً، وستُستأنف القراءة تلقائياً عند تجدد الحصة غداً.'
-    );
-  }
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  return new Error(msg || fallbackMessage);
-}
-
 export function subscribeAdminOrders(
   onUpdate: (orders: Order[]) => void,
-  onError?: (err: Error) => void,
-  options?: { limitCount?: number }
+  onError?: (err: Error) => void
 ): Unsubscribe {
-  const limitCount = Math.max(10, Math.min(1000, options?.limitCount ?? 120));
   return onSnapshot(
-    query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(limitCount)),
+    query(collection(db, 'orders'), orderBy('createdAt', 'desc')),
     (snap) => {
       onUpdate(snap.docs.map((d) => ({ ...(d.data() as Order), id: d.id })));
     },
     (err) => {
-      if (onError) {
-        onError(formatAdminFirestoreError(err, 'تعذر جلب الطلبات من Firestore'));
-        return;
-      }
       try {
         handleFirestoreError(err, OperationType.LIST, 'orders');
-      } catch {
-        // Non-fatal if no error callback
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) {
+          onError(wrapped);
+        }
       }
     }
   );
-}
-
-export async function loadAdminCollectionsOnce(params: {
-  forceRefresh?: boolean;
-  onUpdate: (partial: {
-    products?: Product[];
-    offices?: DeliveryOffice[];
-    socials?: SocialChannel[];
-    wilayas?: WilayaData[];
-    municipalityOverrides?: MunicipalityOverride[];
-    settings?: StoreSettings | null;
-  }) => void;
-  onError?: (err: Error) => void;
-}): Promise<void> {
-  const { forceRefresh = false, onUpdate, onError } = params;
-  const cached = readAdminCache();
-  const now = Date.now();
-
-  const cachedPartial: {
-    products?: Product[];
-    offices?: DeliveryOffice[];
-    socials?: SocialChannel[];
-    wilayas?: WilayaData[];
-    municipalityOverrides?: MunicipalityOverride[];
-    settings?: StoreSettings | null;
-  } = {};
-
-  if (Array.isArray(cached.products) && cached.products.length > 0) {
-    cachedPartial.products = cached.products;
-  }
-  if (Array.isArray(cached.socials) && cached.socials.length > 0) {
-    cachedPartial.socials = cached.socials;
-  }
-  if (cached.settings !== undefined) {
-    cachedPartial.settings = cached.settings;
-  }
-  if (Array.isArray(cached.offices) && cached.offices.length > 0) {
-    cachedPartial.offices = cached.offices;
-  }
-  if (Array.isArray(cached.wilayas) && cached.wilayas.length > 0) {
-    cachedPartial.wilayas = cached.wilayas;
-  }
-  if (Array.isArray(cached.municipalityOverrides)) {
-    cachedPartial.municipalityOverrides = cached.municipalityOverrides;
-  }
-
-  if (Object.keys(cachedPartial).length > 0) {
-    onUpdate(cachedPartial);
-  }
-
-  const catalogFresh =
-    !forceRefresh &&
-    Boolean(cached.catalogCachedAt && now - cached.catalogCachedAt < ADMIN_CATALOG_TTL_MS) &&
-    Array.isArray(cached.products);
-
-  const deliveryFresh =
-    !forceRefresh &&
-    Boolean(cached.deliveryCachedAt && now - cached.deliveryCachedAt < ADMIN_DELIVERY_TTL_MS) &&
-    Array.isArray(cached.wilayas) &&
-    cached.wilayas.length > 0;
-
-  if (catalogFresh && deliveryFresh) {
-    return;
-  }
-
-  let quotaHit = false;
-  let firstError: unknown = null;
-
-  if (!catalogFresh) {
-    const [prodRes, socRes, setRes] = await Promise.allSettled([
-      getDocs(collection(db, 'products')),
-      getDocs(collection(db, 'socials')),
-      getDoc(doc(db, 'settings', 'store')),
-    ]);
-
-    const patch: Partial<AdminCollectionsCache> = {};
-    const liveUpdate: {
-      products?: Product[];
-      socials?: SocialChannel[];
-      settings?: StoreSettings | null;
-    } = {};
-
-    if (prodRes.status === 'fulfilled') {
-      const products = sortProductsNewestFirst(prodRes.value.docs.map((d) => d.data() as Product));
-      liveUpdate.products = products;
-      patch.products = products;
-    } else {
-      if (isQuotaError(prodRes.reason)) quotaHit = true;
-      if (!firstError) firstError = prodRes.reason;
-    }
-
-    if (socRes.status === 'fulfilled') {
-      const socials = socRes.value.docs.map((d) => d.data() as SocialChannel);
-      liveUpdate.socials = socials;
-      patch.socials = socials;
-    } else {
-      if (isQuotaError(socRes.reason)) quotaHit = true;
-      if (!firstError) firstError = socRes.reason;
-    }
-
-    if (setRes.status === 'fulfilled') {
-      const settings = setRes.value.exists() ? (setRes.value.data() as StoreSettings) : null;
-      liveUpdate.settings = settings;
-      patch.settings = settings;
-    } else {
-      if (isQuotaError(setRes.reason)) quotaHit = true;
-      if (!firstError) firstError = setRes.reason;
-    }
-
-    if (Object.keys(liveUpdate).length > 0) {
-      patch.catalogCachedAt = Date.now();
-      writeAdminCachePatch(patch);
-      onUpdate(liveUpdate);
-    }
-  }
-
-  if (!deliveryFresh && !quotaHit) {
-    const [offRes, wilRes, ovRes] = await Promise.allSettled([
-      getDocs(collection(db, 'deliveryOffices')),
-      getDocs(collection(db, 'wilayas')),
-      getDocs(collection(db, 'municipalityOverrides')),
-    ]);
-
-    const patch: Partial<AdminCollectionsCache> = {};
-    const liveUpdate: {
-      offices?: DeliveryOffice[];
-      wilayas?: WilayaData[];
-      municipalityOverrides?: MunicipalityOverride[];
-    } = {};
-
-    if (offRes.status === 'fulfilled') {
-      const offices = offRes.value.docs.map((d) => d.data() as DeliveryOffice);
-      liveUpdate.offices = offices;
-      patch.offices = offices;
-    } else {
-      if (isQuotaError(offRes.reason)) quotaHit = true;
-      if (!firstError) firstError = offRes.reason;
-    }
-
-    if (wilRes.status === 'fulfilled') {
-      const wilayas = wilRes.value.docs
-        .map((d) => d.data() as WilayaData)
-        .sort((a, b) => a.code.localeCompare(b.code));
-      liveUpdate.wilayas = wilayas;
-      patch.wilayas = wilayas;
-    } else {
-      if (isQuotaError(wilRes.reason)) quotaHit = true;
-      if (!firstError) firstError = wilRes.reason;
-    }
-
-    if (ovRes.status === 'fulfilled') {
-      const municipalityOverrides = ovRes.value.docs.map((d) => d.data() as MunicipalityOverride);
-      liveUpdate.municipalityOverrides = municipalityOverrides;
-      patch.municipalityOverrides = municipalityOverrides;
-    } else {
-      if (isQuotaError(ovRes.reason)) quotaHit = true;
-      if (!firstError) firstError = ovRes.reason;
-    }
-
-    if (Object.keys(liveUpdate).length > 0) {
-      if (liveUpdate.wilayas && liveUpdate.wilayas.length > 0) {
-        patch.deliveryCachedAt = Date.now();
-      }
-      writeAdminCachePatch(patch);
-      onUpdate(liveUpdate);
-    }
-  }
-
-  if (firstError && onError) {
-    onError(formatAdminFirestoreError(firstError, 'تعذر تحميل بعض بيانات المتجر من Firestore'));
-  }
 }
 
 export function subscribeAdminAllCollections(
@@ -641,7 +397,7 @@ export async function uploadProductImageToStorage(
 
 async function compressBlobToCompactDataUrl(blob: Blob): Promise<string> {
   const rawUrl = await blobToDataUrl(blob);
-  if (rawUrl.length <= 120000) {
+  if (rawUrl.length <= 260000) {
     return rawUrl;
   }
 
@@ -650,10 +406,10 @@ async function compressBlobToCompactDataUrl(blob: Blob): Promise<string> {
     img.onerror = () => resolve(rawUrl.slice(0, 380000));
     img.onload = () => {
       const attempts: Array<{ maxDim: number; quality: number }> = [
-        { maxDim: 720, quality: 0.72 },
-        { maxDim: 600, quality: 0.62 },
-        { maxDim: 500, quality: 0.54 },
-        { maxDim: 420, quality: 0.45 },
+        { maxDim: 760, quality: 0.78 },
+        { maxDim: 640, quality: 0.68 },
+        { maxDim: 520, quality: 0.56 },
+        { maxDim: 420, quality: 0.48 },
       ];
 
       for (const { maxDim, quality } of attempts) {
@@ -670,7 +426,7 @@ async function compressBlobToCompactDataUrl(blob: Blob): Promise<string> {
         if (!ctx) continue;
         ctx.drawImage(img, 0, 0, width, height);
         const encoded = canvas.toDataURL('image/jpeg', quality);
-        if (encoded.length <= 120000 || maxDim === 420) {
+        if (encoded.length <= 280000 || maxDim === 420) {
           resolve(encoded);
           return;
         }
@@ -706,18 +462,12 @@ export async function uploadProductImageWithFallback(params: {
 
 export async function createOrderInFirestore(order: Order): Promise<Order> {
   const id = sanitizeId(order.id);
-  const normalizedPhone = normalizeAlgerianPhone(order.customerPhone);
-  if (!isValidAlgerianMobile(normalizedPhone)) {
-    throw new Error('يرجى إدخال رقم هاتف صحيح');
-  }
-  const subtotal = Math.max(0, Math.round(order.subtotal));
-  const deliveryFee = Math.max(0, Math.round(order.deliveryFee));
   const payload: Order = {
     id,
     orderNumber: String(order.orderNumber).slice(0, 32),
     createdAt: order.createdAt || new Date().toISOString(),
     customerName: String(order.customerName).slice(0, 120),
-    customerPhone: normalizedPhone,
+    customerPhone: String(order.customerPhone).slice(0, 32),
     wilayaCode: String(order.wilayaCode).slice(0, 4),
     wilayaName: String(order.wilayaName).slice(0, 80),
     municipality: String(order.municipality).slice(0, 100),
@@ -726,9 +476,9 @@ export async function createOrderInFirestore(order: Order): Promise<Order> {
     deliveryType: order.deliveryType === 'desk' ? 'desk' : 'home',
     addressNote: String(order.addressNote || '').slice(0, 500),
     items: order.items.slice(0, 20),
-    subtotal,
-    deliveryFee,
-    total: subtotal + deliveryFee,
+    subtotal: Math.max(0, Math.round(order.subtotal)),
+    deliveryFee: Math.max(0, Math.round(order.deliveryFee)),
+    total: Math.max(0, Math.round(order.total)),
     status: 'new',
   };
 
@@ -792,32 +542,12 @@ export async function updateOrderStatusInFirestore(
 
         const stockMapByProd = new Map<
           string,
-          {
-            ref: ReturnType<typeof doc>;
-            stock: Record<SizeKey, number>;
-            colorStocks?: ColorStockMap;
-            colors: string[];
-            changed: boolean;
-            colorChanged: boolean;
-          }
+          { ref: ReturnType<typeof doc>; stock: Record<'S' | 'M' | 'L' | 'XL' | 'XXL', number>; changed: boolean }
         >();
 
         for (const { pid, prodRef, prodSnap } of prodEntries) {
           if (!prodSnap.exists()) continue;
           const prod = prodSnap.data() as Product;
-          let clonedColorStocks: ColorStockMap | undefined;
-          if (prod.colorStocks && typeof prod.colorStocks === 'object') {
-            clonedColorStocks = {};
-            for (const [clr, cs] of Object.entries(prod.colorStocks)) {
-              clonedColorStocks[clr] = {
-                S: Math.max(0, Math.min(100000, Math.round(Number(cs?.S ?? 0)))),
-                M: Math.max(0, Math.min(100000, Math.round(Number(cs?.M ?? 0)))),
-                L: Math.max(0, Math.min(100000, Math.round(Number(cs?.L ?? 0)))),
-                XL: Math.max(0, Math.min(100000, Math.round(Number(cs?.XL ?? 0)))),
-                XXL: Math.max(0, Math.min(100000, Math.round(Number(cs?.XXL ?? 0)))),
-              };
-            }
-          }
           stockMapByProd.set(pid, {
             ref: prodRef,
             stock: {
@@ -827,10 +557,7 @@ export async function updateOrderStatusInFirestore(
               XL: Math.max(0, Math.min(100000, Math.round(Number(prod.stock?.XL ?? 0)))),
               XXL: Math.max(0, Math.min(100000, Math.round(Number(prod.stock?.XXL ?? 0)))),
             },
-            colorStocks: clonedColorStocks,
-            colors: Array.isArray(prod.colors) ? prod.colors : [],
             changed: false,
-            colorChanged: false,
           });
         }
 
@@ -838,19 +565,9 @@ export async function updateOrderStatusInFirestore(
           const pid = sanitizeId(item.productId);
           const entry = stockMapByProd.get(pid);
           if (!entry) continue;
-          if (!SIZES.includes(item.size)) continue;
+          if (!['S', 'M', 'L', 'XL', 'XXL'].includes(item.size)) continue;
           const qty = Math.max(0, Math.round(Number(item.quantity || 0)));
           if (qty === 0) continue;
-
-          const itemColor = item.color?.trim();
-          if (itemColor && entry.colorStocks && entry.colorStocks[itemColor]) {
-            const prevColorVal = entry.colorStocks[itemColor][item.size] ?? 0;
-            entry.colorStocks[itemColor][item.size] = Math.max(
-              0,
-              Math.min(100000, prevColorVal + direction * qty)
-            );
-            entry.colorChanged = true;
-          }
 
           const current = entry.stock[item.size];
           entry.stock[item.size] = Math.max(0, Math.min(100000, current + direction * qty));
@@ -859,13 +576,8 @@ export async function updateOrderStatusInFirestore(
 
         for (const entry of stockMapByProd.values()) {
           if (entry.changed) {
-            const finalStock =
-              entry.colorChanged && entry.colorStocks && entry.colors.length > 0
-                ? computeTotalStockFromColorStocks(entry.colorStocks, entry.colors)
-                : entry.stock;
             tx.update(entry.ref, {
-              stock: finalStock,
-              ...(entry.colorChanged && entry.colorStocks ? { colorStocks: entry.colorStocks } : {}),
+              stock: entry.stock,
               updatedAt: nowIso,
             });
           }
@@ -880,11 +592,38 @@ export async function updateOrderStatusInFirestore(
       });
     });
 
-    if (stockDelta !== 'unchanged') {
-      writeAdminCachePatch({ catalogCachedAt: 0 });
-    }
-
     return { stockDelta };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveOrderEcotrackInfoInFirestore(params: {
+  orderId: string;
+  ecotrackTracking: string;
+  ecotrackStatus: string;
+  ecotrackSentAt?: string;
+}): Promise<void> {
+  const safeOrderId = sanitizeId(params.orderId);
+  const path = `orders/${safeOrderId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', safeOrderId);
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) {
+        throw new Error('الطلب غير موجود في قاعدة البيانات');
+      }
+      const nowIso = new Date().toISOString();
+      const updatePayload: Record<string, unknown> = {
+        ecotrackTracking: String(params.ecotrackTracking).trim().slice(0, 64),
+        ecotrackStatus: String(params.ecotrackStatus).trim().slice(0, 120),
+        updatedAt: nowIso,
+      };
+      if (params.ecotrackSentAt) {
+        updatePayload.ecotrackSentAt = String(params.ecotrackSentAt).slice(0, 64);
+      }
+      tx.update(orderRef, updatePayload);
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -895,13 +634,6 @@ export async function saveProductToFirestore(prod: Product): Promise<Product> {
   const path = `products/${clean.id}`;
   try {
     await setDoc(doc(db, 'products', clean.id), clean);
-    const cached = readAdminCache();
-    const existing = Array.isArray(cached.products) ? cached.products : [];
-    const updatedList = sortProductsNewestFirst([
-      clean,
-      ...existing.filter((p) => p.id !== clean.id),
-    ]);
-    writeAdminCachePatch({ products: updatedList, catalogCachedAt: Date.now() });
     return clean;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -913,13 +645,6 @@ export async function deleteProductFromFirestore(productId: string): Promise<voi
   const path = `products/${safeId}`;
   try {
     await deleteDoc(doc(db, 'products', safeId));
-    const cached = readAdminCache();
-    if (Array.isArray(cached.products)) {
-      writeAdminCachePatch({
-        products: cached.products.filter((p) => p.id !== safeId),
-        catalogCachedAt: Date.now(),
-      });
-    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -952,82 +677,45 @@ export async function saveDeliveryConfigToFirestore(params: {
 }): Promise<void> {
   const { offices, wilayas, municipalityOverrides, existingOverrideIds } = params;
   try {
-    type BatchOp =
-      | { type: 'set'; col: string; id: string; data: Record<string, unknown> }
-      | { type: 'delete'; col: string; id: string };
-    const ops: BatchOp[] = [];
-
+    const batch1 = writeBatch(db);
     for (const off of offices) {
       const id = sanitizeId(off.id);
-      ops.push({
-        type: 'set',
-        col: 'deliveryOffices',
+      batch1.set(doc(db, 'deliveryOffices', id), {
         id,
-        data: {
-          id,
-          name: String(off.name).slice(0, 120),
-          active: Boolean(off.active),
-          note: String(off.note || '').slice(0, 300),
-        },
+        name: String(off.name).slice(0, 120),
+        active: Boolean(off.active),
+        note: String(off.note || '').slice(0, 300),
       });
     }
     for (const w of wilayas) {
-      ops.push({
-        type: 'set',
-        col: 'wilayas',
-        id: w.code,
-        data: {
-          code: w.code,
-          nameAr: String(w.nameAr).slice(0, 80),
-          nameFr: String(w.nameFr).slice(0, 80),
-          region: w.region,
-          municipalities: w.municipalities.slice(0, 120),
-          rates: w.rates,
-        },
+      batch1.set(doc(db, 'wilayas', w.code), {
+        code: w.code,
+        nameAr: String(w.nameAr).slice(0, 80),
+        nameFr: String(w.nameFr).slice(0, 80),
+        region: w.region,
+        municipalities: w.municipalities.slice(0, 120),
+        rates: w.rates,
       });
     }
 
     const nextIds = new Set(municipalityOverrides.map((o) => sanitizeId(o.id)));
     for (const oldId of existingOverrideIds) {
       if (!nextIds.has(oldId)) {
-        ops.push({ type: 'delete', col: 'municipalityOverrides', id: oldId });
+        batch1.delete(doc(db, 'municipalityOverrides', oldId));
       }
     }
     for (const ov of municipalityOverrides) {
       const id = sanitizeId(ov.id);
-      ops.push({
-        type: 'set',
-        col: 'municipalityOverrides',
+      batch1.set(doc(db, 'municipalityOverrides', id), {
         id,
-        data: {
-          id,
-          wilayaCode: ov.wilayaCode,
-          municipalityName: String(ov.municipalityName).slice(0, 100),
-          officeId: sanitizeId(ov.officeId),
-          homePrice: Math.max(0, Math.round(ov.homePrice)),
-          deskPrice: Math.max(0, Math.round(ov.deskPrice)),
-        },
+        wilayaCode: ov.wilayaCode,
+        municipalityName: String(ov.municipalityName).slice(0, 100),
+        officeId: sanitizeId(ov.officeId),
+        homePrice: Math.max(0, Math.round(ov.homePrice)),
+        deskPrice: Math.max(0, Math.round(ov.deskPrice)),
       });
     }
-
-    const CHUNK = 400;
-    for (let i = 0; i < ops.length; i += CHUNK) {
-      const batch = writeBatch(db);
-      for (const op of ops.slice(i, i + CHUNK)) {
-        if (op.type === 'delete') {
-          batch.delete(doc(db, op.col, op.id));
-        } else {
-          batch.set(doc(db, op.col, op.id), op.data);
-        }
-      }
-      await batch.commit();
-    }
-    writeAdminCachePatch({
-      offices,
-      wilayas,
-      municipalityOverrides,
-      deliveryCachedAt: Date.now(),
-    });
+    await batch1.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'wilayas');
   }
@@ -1057,7 +745,6 @@ export async function saveSocialsToFirestore(
       });
     }
     await batch.commit();
-    writeAdminCachePatch({ socials, catalogCachedAt: Date.now() });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'socials');
   }
@@ -1293,65 +980,5 @@ export async function isMigrationCompletedInFirestore(): Promise<boolean> {
     return snap.exists() && Boolean(snap.data()?.migrationCompleted);
   } catch {
     return false;
-  }
-}
-
-export async function saveOrderEcoTrackInfoInFirestore(
-  orderId: string,
-  params: {
-    tracking: string;
-    syncedAt: string;
-    ecotrackStatus?: string;
-    nextStatus?: OrderStatus;
-  }
-): Promise<void> {
-  const safeOrderId = sanitizeId(orderId);
-  const path = `orders/${safeOrderId}`;
-  try {
-    const updates: Record<string, unknown> = {
-      ecotrackTracking: String(params.tracking || '').trim().slice(0, 64),
-      ecotrackSyncedAt: String(params.syncedAt || new Date().toISOString()).slice(0, 64),
-      ecotrackStatus: String(params.ecotrackStatus || 'created').slice(0, 64),
-      updatedAt: new Date().toISOString(),
-    };
-    if (params.nextStatus) {
-      updates.status = params.nextStatus;
-    }
-    await updateDoc(doc(db, 'orders', safeOrderId), updates);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
-}
-
-export async function saveEcoTrackConfigInFirestore(
-  config: EcoTrackParcelConfig,
-  existingSettings: StoreSettings | null
-): Promise<EcoTrackParcelConfig> {
-  const cleanConfig: EcoTrackParcelConfig = {
-    boutiqueName: String(config.boutiqueName || 'Bahi Boutique').trim().slice(0, 100) || 'Bahi Boutique',
-    fragile: Boolean(config.fragile),
-    canOpen: Boolean(config.canOpen),
-    weightKg: Math.max(0.1, Math.min(100, Math.round((Number(config.weightKg) || 1) * 10) / 10)),
-    autoValidate: Boolean(config.autoValidate),
-  };
-
-  const payload: StoreSettings = {
-    storeName:
-      String(existingSettings?.storeName || 'باهي بوتيك · Bahi Boutique').trim().slice(0, 120) ||
-      'باهي بوتيك · Bahi Boutique',
-    migrationCompleted: Boolean(existingSettings?.migrationCompleted),
-    ...(existingSettings?.migratedAt ? { migratedAt: existingSettings.migratedAt } : {}),
-    ...(existingSettings?.migrationCounts
-      ? { migrationCounts: existingSettings.migrationCounts }
-      : {}),
-    ecotrackConfig: cleanConfig,
-  };
-
-  try {
-    await setDoc(doc(db, 'settings', 'store'), payload);
-    writeAdminCachePatch({ settings: payload, catalogCachedAt: Date.now() });
-    return cleanConfig;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'settings/store');
   }
 }

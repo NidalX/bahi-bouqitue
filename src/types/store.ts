@@ -2,8 +2,6 @@ export type SizeKey = 'S' | 'M' | 'L' | 'XL' | 'XXL';
 
 export const SIZES: SizeKey[] = ['S', 'M', 'L', 'XL', 'XXL'];
 
-export type ColorStockMap = Record<string, Record<SizeKey, number>>;
-
 export interface Product {
   id: string;
   name: string;
@@ -13,7 +11,6 @@ export interface Product {
   image: string;
   galleryImages?: string[];
   colors?: string[];
-  colorStocks?: ColorStockMap;
   stock: Record<SizeKey, number>;
   published?: boolean;
   featured?: boolean;
@@ -37,9 +34,6 @@ export interface DeliveryOffice {
 export interface OfficeRate {
   homePrice: number;
   deskPrice: number;
-  available?: boolean;
-  homeAvailable?: boolean;
-  deskAvailable?: boolean;
 }
 
 export type WilayaRegion = 'north' | 'highlands' | 'south' | 'far_south';
@@ -115,16 +109,8 @@ export interface Order {
   total: number;
   status: OrderStatus;
   ecotrackTracking?: string;
-  ecotrackSyncedAt?: string;
   ecotrackStatus?: string;
-}
-
-export interface EcoTrackParcelConfig {
-  boutiqueName: string;
-  fragile: boolean;
-  canOpen: boolean;
-  weightKg: number;
-  autoValidate?: boolean;
+  ecotrackSentAt?: string;
 }
 
 export interface StoreSettings {
@@ -139,7 +125,6 @@ export interface StoreSettings {
     municipalityOverrides: number;
     socials: number;
   };
-  ecotrackConfig?: EcoTrackParcelConfig;
 }
 
 export interface StoreData {
@@ -149,4 +134,5 @@ export interface StoreData {
   municipalityOverrides: MunicipalityOverride[];
   socials: SocialChannel[];
   orders: Order[];
+  adminPin?: string;
 }

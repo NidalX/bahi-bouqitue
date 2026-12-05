@@ -7,17 +7,22 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import {
+  OperationType,
+  auth,
   db,
-  setAuthUserContext,
+  googleProvider,
+  handleFirestoreError,
+  isAllowedAdminEmail,
 } from '../firebase';
-import { auth, googleProvider } from '../firebaseAdminClient';
 
 interface FirebaseContextValue {
   user: User | null;
@@ -40,23 +45,14 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   const [authError, setAuthError] = useState('');
 
   useEffect(() => {
+    void getRedirectResult(auth).catch((err: unknown) => {
+      if (err instanceof Error && !err.message.includes('no-auth-event')) {
+        setAuthError(err.message);
+      }
+    });
+
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
-      setAuthUserContext(
-        nextUser
-          ? {
-              uid: nextUser.uid,
-              email: nextUser.email,
-              emailVerified: nextUser.emailVerified,
-              isAnonymous: nextUser.isAnonymous,
-              tenantId: nextUser.tenantId,
-              providerData: nextUser.providerData.map((p) => ({
-                providerId: p.providerId,
-                email: p.email,
-              })),
-            }
-          : null
-      );
       setAuthError('');
 
       if (!nextUser) {
@@ -66,34 +62,20 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const normalizedEmail = (nextUser.email || '').trim().toLowerCase();
-      const isBootstrappedOwner =
-        nextUser.emailVerified &&
-        (normalizedEmail === 'mohnidal05@gmail.com' ||
-          normalizedEmail === 'bahiisd798@gmail.com');
+      let adminAllowed =
+        Boolean(nextUser.emailVerified) && isAllowedAdminEmail(nextUser.email);
 
-      let adminAllowed = isBootstrappedOwner;
-
-      if (nextUser.emailVerified) {
+      if (!adminAllowed && nextUser.emailVerified) {
+        const adminDocPath = `admins/${nextUser.uid}`;
         try {
           const snap = await getDoc(doc(db, 'admins', nextUser.uid));
-          if (snap.exists()) {
-            adminAllowed = adminAllowed || snap.data()?.role === 'admin';
-          } else if (isBootstrappedOwner) {
-            adminAllowed = true;
-            if (nextUser.email) {
-              void setDoc(doc(db, 'admins', nextUser.uid), {
-                uid: nextUser.uid,
-                email: nextUser.email,
-                role: 'admin',
-              }).catch(() => {});
-            }
-          }
+          adminAllowed = snap.exists() && snap.data()?.role === 'admin';
         } catch (err) {
-          const msg = err instanceof Error ? err.message.toLowerCase() : '';
-          if (msg.includes('permission') && !isBootstrappedOwner) {
-            adminAllowed = false;
+          // Non-admins get permission-denied reading admins/{uid}; treat cleanly as non-admin
+          if (err instanceof Error && !err.message.toLowerCase().includes('permission')) {
+            handleFirestoreError(err, OperationType.GET, adminDocPath);
           }
+          adminAllowed = false;
         }
       }
 
@@ -107,10 +89,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
           },
         });
         if (res.ok) {
-          const payload = (await res.json()) as { isAdmin?: boolean };
-          backendOk = Boolean(payload.isAdmin);
-          if (backendOk) {
-            adminAllowed = true;
+          const ct = res.headers.get('content-type') || '';
+          if (ct.includes('application/json')) {
+            const payload = (await res.json()) as { isAdmin?: boolean };
+            backendOk = Boolean(payload.isAdmin);
           }
         }
       } catch {
@@ -130,6 +112,21 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirErr) {
+          setAuthError(
+            redirErr instanceof Error ? redirErr.message : 'تعذر تسجيل الدخول عبر حساب Google'
+          );
+          return;
+        }
+      }
       setAuthError(
         err instanceof Error ? err.message : 'تعذر تسجيل الدخول عبر حساب Google'
       );
