@@ -50,7 +50,7 @@ import type {
   WilayaRegion,
 } from '../types/store';
 import { SIZES } from '../types/store';
-import { formatDzd, getTotalProductStock } from '../utils/delivery';
+import { formatDzd, getTotalProductStock, normalizeOfficeRate } from '../utils/delivery';
 import { exportOrdersToPdf } from '../utils/ordersPdf';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -1300,14 +1300,15 @@ export function AdminDashboard({
       prev.map((w) => {
         if (w.code !== wilayaCode) return w;
         const prevRate = w.rates[selectedOfficeId] || { homePrice: 600, deskPrice: 400 };
+        const updated = normalizeOfficeRate({
+          ...prevRate,
+          [field]: clean,
+        });
         return {
           ...w,
           rates: {
             ...w.rates,
-            [selectedOfficeId]: {
-              ...prevRate,
-              [field]: clean,
-            },
+            [selectedOfficeId]: updated,
           },
         };
       })
@@ -1326,14 +1327,15 @@ export function AdminDashboard({
         const restoredHome = current.homePrice > 0 ? current.homePrice : fallback.homePrice;
         const restoredDesk = current.deskPrice > 0 ? current.deskPrice : fallback.deskPrice;
 
-        const nextRate =
+        const nextRate = normalizeOfficeRate(
           mode === 'none'
             ? { homePrice: 0, deskPrice: 0 }
             : mode === 'home_only'
               ? { homePrice: restoredHome, deskPrice: 0 }
               : mode === 'desk_only'
                 ? { homePrice: 0, deskPrice: restoredDesk }
-                : { homePrice: restoredHome, deskPrice: restoredDesk };
+                : { homePrice: restoredHome, deskPrice: restoredDesk }
+        );
 
         return {
           ...w,
@@ -1362,7 +1364,7 @@ export function AdminDashboard({
         ...w,
         rates: {
           ...w.rates,
-          [id]: { homePrice: 700, deskPrice: 450 },
+          [id]: normalizeOfficeRate({ homePrice: 700, deskPrice: 450 }),
         },
       }))
     );
@@ -3159,8 +3161,14 @@ export function AdminDashboard({
                     <tbody className="divide-y divide-black/6 tabular-nums">
                       {filteredWilayas.map((w) => {
                         const r = w.rates[selectedOfficeId] || { homePrice: 700, deskPrice: 450 };
-                        const hasHome = (r.homePrice ?? 0) > 0;
-                        const hasDesk = (r.deskPrice ?? 0) > 0;
+                        const hasHome =
+                          r.available !== false &&
+                          r.homeAvailable !== false &&
+                          (r.homePrice ?? 0) > 0;
+                        const hasDesk =
+                          r.available !== false &&
+                          r.deskAvailable !== false &&
+                          (r.deskPrice ?? 0) > 0;
                         const currentMode: 'both' | 'home_only' | 'desk_only' | 'none' =
                           hasHome && hasDesk
                             ? 'both'

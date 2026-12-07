@@ -16,10 +16,12 @@ import {
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import { uploadBlobToCloudinary } from '../utils/cloudinary';
+import { normalizeOfficeRate } from '../utils/delivery';
 import { buildCompactDeliveryBundle, hydrateWilayasFromBundle } from '../utils/deliveryBundle';
 import type {
   DeliveryOffice,
   MunicipalityOverride,
+  OfficeRate,
   Order,
   OrderStatus,
   Product,
@@ -845,6 +847,10 @@ export async function saveDeliveryConfigToFirestore(params: {
       });
     }
     for (const w of wilayas) {
+      const normalizedRates: Record<string, OfficeRate> = {};
+      for (const [officeId, rate] of Object.entries(w.rates || {})) {
+        normalizedRates[officeId] = normalizeOfficeRate(rate);
+      }
       ops.push({
         type: 'set',
         ref: doc(db, 'wilayas', w.code),
@@ -854,7 +860,7 @@ export async function saveDeliveryConfigToFirestore(params: {
           nameFr: String(w.nameFr).slice(0, 80),
           region: w.region,
           municipalities: w.municipalities.slice(0, 120),
-          rates: w.rates,
+          rates: normalizedRates,
         },
       });
     }

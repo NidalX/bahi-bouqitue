@@ -6,6 +6,7 @@ import type {
   OfficeRate,
   WilayaData,
 } from '../types/store';
+import { normalizeOfficeRate } from './delivery';
 
 function arraysEqual(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false;
@@ -29,10 +30,7 @@ export function buildCompactDeliveryBundle(params: {
   for (const w of params.wilayas) {
     const cleanRates: Record<string, OfficeRate> = {};
     for (const [officeId, rate] of Object.entries(w.rates || {})) {
-      cleanRates[officeId] = {
-        homePrice: Math.max(0, Math.round(Number(rate?.homePrice ?? 0))),
-        deskPrice: Math.max(0, Math.round(Number(rate?.deskPrice ?? 0))),
-      };
+      cleanRates[officeId] = normalizeOfficeRate(rate);
     }
     wilayaRates[w.code] = cleanRates;
 

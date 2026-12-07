@@ -1,4 +1,4 @@
-import type { DeliveryType, MunicipalityOverride, Product, SizeKey, WilayaData } from '../types/store.ts';
+import type { DeliveryType, MunicipalityOverride, OfficeRate, Product, SizeKey, WilayaData } from '../types/store.ts';
 
 const ORDER_COOLDOWN_KEY = 'bahi_boutique_last_order_ts';
 const ORDER_COOLDOWN_MS = 15_000;
@@ -81,6 +81,20 @@ export function getFirstAvailableSize(product: Product, color?: string): SizeKey
   return 'M';
 }
 
+export function normalizeOfficeRate(rate?: Partial<OfficeRate>): OfficeRate {
+  const homePrice = Math.max(0, Math.round(Number(rate?.homePrice ?? 0)));
+  const deskPrice = Math.max(0, Math.round(Number(rate?.deskPrice ?? 0)));
+  const homeAvailable = homePrice > 0;
+  const deskAvailable = deskPrice > 0;
+  return {
+    homePrice,
+    deskPrice,
+    available: homeAvailable || deskAvailable,
+    homeAvailable,
+    deskAvailable,
+  };
+}
+
 export function getWilayaDeliveryAvailability(
   wilaya: WilayaData | undefined,
   officeId: string
@@ -89,11 +103,17 @@ export function getWilayaDeliveryAvailability(
     return { anyAvailable: false, homeAvailable: false, deskAvailable: false };
   }
   const rate = wilaya.rates?.[officeId];
-  if (!rate) {
+  if (!rate || rate.available === false) {
     return { anyAvailable: false, homeAvailable: false, deskAvailable: false };
   }
-  const homeAvailable = typeof rate.homePrice === 'number' && rate.homePrice > 0;
-  const deskAvailable = typeof rate.deskPrice === 'number' && rate.deskPrice > 0;
+  const homeAvailable =
+    rate.homeAvailable !== false &&
+    typeof rate.homePrice === 'number' &&
+    rate.homePrice > 0;
+  const deskAvailable =
+    rate.deskAvailable !== false &&
+    typeof rate.deskPrice === 'number' &&
+    rate.deskPrice > 0;
   return {
     anyAvailable: homeAvailable || deskAvailable,
     homeAvailable,
@@ -133,17 +153,19 @@ export function resolveDeliveryFee(params: {
   }
 
   const rate = wilaya.rates?.[officeId];
-  if (!rate) {
+  if (!rate || rate.available === false) {
     return { fee: 0, isOverride: false, available: false, anyAvailable: false };
   }
 
+  const homeAvailable = rate.homeAvailable !== false && rate.homePrice > 0;
+  const deskAvailable = rate.deskAvailable !== false && rate.deskPrice > 0;
+  const isTypeAvailable = deliveryType === 'home' ? homeAvailable : deskAvailable;
   const fee = deliveryType === 'home' ? rate.homePrice : rate.deskPrice;
-  const anyAvailable = rate.homePrice > 0 || rate.deskPrice > 0;
   return {
-    fee: Math.max(0, fee),
+    fee: isTypeAvailable ? Math.max(0, fee) : 0,
     isOverride: false,
-    available: fee > 0,
-    anyAvailable,
+    available: isTypeAvailable,
+    anyAvailable: homeAvailable || deskAvailable,
   };
 }
 
