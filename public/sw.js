@@ -1,7 +1,19 @@
-const ADMIN_SHELL_CACHE = 'bahi-admin-shell-v1';
+const ADMIN_SHELL_CACHE = 'bahi-admin-shell-v2';
+const PRECACHE_URLS = [
+  '/',
+  '/admin-manifest.webmanifest',
+  '/pwa-192x192.png',
+  '/pwa-512x512.png',
+  '/apple-touch-icon.png',
+];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(self.skipWaiting());
+  event.waitUntil(
+    caches
+      .open(ADMIN_SHELL_CACHE)
+      .then((cache) => cache.addAll(PRECACHE_URLS).catch(() => undefined))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {

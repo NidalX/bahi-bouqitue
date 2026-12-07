@@ -329,11 +329,45 @@ const ARABIC_TERM_MAP: Array<[RegExp, string]> = [
   [/حسين\s*داي/g, 'hussein dey'],
   [/برج\s*البحري/g, 'bordj el bahri'],
   [/برج\s*الكيفان/g, 'bordj el kiffan'],
+  [/برج\s*بوعريريج/g, 'bordj bou arreridj'],
+  [/سيدي\s*بلعباس/g, 'sidi bel abbes'],
+  [/أم\s*البواقي/g, 'oum el bouaghi'],
+  [/سوق\s*أهراس/g, 'souk ahras'],
   [/وهران/g, 'oran'],
   [/قسنطينة/g, 'constantine'],
   [/عنابة/g, 'annaba'],
   [/بجاية/g, 'bejaia'],
   [/تيزي\s*وزو/g, 'tizi ouzou'],
+  [/سطيف/g, 'setif'],
+  [/باتنة/g, 'batna'],
+  [/البليدة/g, 'blida'],
+  [/الشلف/g, 'chlef'],
+  [/بومرداس/g, 'boumerdes'],
+  [/تلمسان/g, 'tlemcen'],
+  [/المسيلة/g, 'msila'],
+  [/الجلفة/g, 'djelfa'],
+  [/سكيكدة/g, 'skikda'],
+  [/بسكرة/g, 'biskra'],
+  [/ورقلة/g, 'ouargla'],
+  [/غرداية/g, 'ghardaia'],
+  [/تيبازة/g, 'tipaza'],
+  [/المدية/g, 'medea'],
+  [/مستغانم/g, 'mostaganem'],
+  [/البويرة/g, 'bouira'],
+  [/جيجل/g, 'jijel'],
+  [/ميلة/g, 'mila'],
+  [/قالمة/g, 'guelma'],
+  [/تيارت/g, 'tiaret'],
+  [/الأغواط/g, 'laghouat'],
+  [/الوادي/g, 'el oued'],
+  [/تبسة/g, 'tebessa'],
+  [/خنشلة/g, 'khenchela'],
+  [/معسكر/g, 'mascara'],
+  [/سعيدة/g, 'saida'],
+  [/غليزان/g, 'relizane'],
+  [/تمنراست/g, 'tamanrasset'],
+  [/أدرار/g, 'adrar'],
+  [/بشار/g, 'bechar'],
   [/الوسطى/g, 'centre'],
   [/الشرقية/g, 'est'],
   [/الغربية/g, 'ouest'],
@@ -508,13 +542,16 @@ async function fetchWilayasFromEcotrack(
   if (wilayasCache && Date.now() - wilayasCache.fetchedAt < CACHE_TTL_MS) {
     return wilayasCache.items;
   }
-  const res = await fetchWithTimeout(`${baseUrl}/api/v1/get/wilayas`, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/json',
-    },
-  });
+  const res = await fetchWithTimeout(
+    `${baseUrl}/api/v1/get/wilayas?api_token=${encodeURIComponent(token)}`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+    }
+  );
   if (!res.ok) return [];
   const data: unknown = await res.json().catch(() => null);
   const rawList = Array.isArray(data)
@@ -547,7 +584,7 @@ async function fetchCommunesForWilaya(
   }
   try {
     const res = await fetchWithTimeout(
-      `${baseUrl}/api/v1/get/communes?wilaya_id=${encodeURIComponent(String(wilayaCodeNum))}`,
+      `${baseUrl}/api/v1/get/communes?api_token=${encodeURIComponent(token)}&wilaya_id=${encodeURIComponent(String(wilayaCodeNum))}`,
       {
         headers: {
           Authorization: `Bearer ${token}`,
@@ -612,7 +649,7 @@ function resolveBestCommune(params: {
       }
     }
 
-    if (bestScore >= 0.45) {
+    if (bestScore >= 0.32) {
       confident = true;
     } else if (wilayaName) {
       const wilNorm = normalizeLatin(wilayaName);
@@ -720,6 +757,18 @@ export interface EcotrackHandlerResult {
 }
 
 const VALID_TRACKING_RE = /^[a-zA-Z0-9_-]{3,64}$/;
+
+function normalizeAlgerianPhoneForEcotrack(raw: string): string {
+  let digits = String(raw || '').trim().replace(/[^\d]/g, '');
+  if (digits.startsWith('00213')) {
+    digits = `0${digits.slice(5)}`;
+  } else if (digits.startsWith('213') && digits.length >= 12) {
+    digits = `0${digits.slice(3)}`;
+  } else if (/^[567]\d{8}$/.test(digits)) {
+    digits = `0${digits}`;
+  }
+  return digits.slice(0, 15);
+}
 
 export async function processEcotrackAction(params: {
   method: string;
@@ -845,15 +894,21 @@ export async function processEcotrackAction(params: {
       return { status: 400, body: { error: 'رمز الولاية غير صالح للإرسال إلى Ecotrack' } };
     }
 
-    const customerName = String(rawOrder.customerName || '').trim().slice(0, 120);
-    const customerPhone = String(rawOrder.customerPhone || '')
+    const customerName = String(rawOrder.customerName || '')
+      .replace(/[\r\n\t]+/g, ' ')
       .trim()
-      .replace(/[^\d+]/g, '')
+      .slice(0, 120);
+    const customerPhone = normalizeAlgerianPhoneForEcotrack(String(rawOrder.customerPhone || ''));
+    const municipality = String(rawOrder.municipality || '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim()
+      .slice(0, 100);
+    const reference = String(rawOrder.orderNumber || '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim()
       .slice(0, 32);
-    const municipality = String(rawOrder.municipality || '').trim().slice(0, 100);
-    const reference = String(rawOrder.orderNumber || '').trim().slice(0, 32);
 
-    if (!customerName || customerPhone.length < 8 || !municipality || !reference) {
+    if (!customerName || customerPhone.length < 9 || !municipality || !reference) {
       return { status: 400, body: { error: 'تأكد من توفر الاسم، الهاتف، البلدية، ورقم الطلب' } };
     }
 
@@ -931,17 +986,22 @@ export async function processEcotrackAction(params: {
       reference,
       nom_client: customerName,
       telephone: customerPhone,
-      adresse: cleanAddress,
+      adresse: cleanAddress.replace(/[\r\n\t]+/g, ' '),
       commune: matchedCommune,
       code_wilaya: wilayaNum,
       montant: Math.max(0, Math.round(Number(rawOrder.total || 0))),
       type: 1,
       stop_desk: stopDesk,
+      fragile: 0,
+      can_open: 0,
       produit: productSummary,
       quantite: Math.max(1, totalQty),
       poids: 1,
       boutique: 'Bahi Boutique',
-      remarque: String(rawOrder.addressNote || '').trim().slice(0, 200),
+      remarque: String(rawOrder.addressNote || '')
+        .replace(/[\r\n\t]+/g, ' ')
+        .trim()
+        .slice(0, 200),
     };
 
     try {
@@ -1026,7 +1086,7 @@ export async function processEcotrackAction(params: {
 
     try {
       let apiRes = await fetchWithTimeout(
-        `${baseUrl}/api/v1/valid/order?tracking=${encodeURIComponent(tracking)}&ask_collection=${askCollection}`,
+        `${baseUrl}/api/v1/valid/order?api_token=${encodeURIComponent(token)}&tracking=${encodeURIComponent(tracking)}&ask_collection=${askCollection}`,
         {
           method: 'POST',
           headers: {
@@ -1037,15 +1097,18 @@ export async function processEcotrackAction(params: {
       );
 
       if (apiRes.status === 404 || apiRes.status === 405) {
-        apiRes = await fetchWithTimeout(`${baseUrl}/api/v1/validate/order`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify({ tracking }),
-        });
+        apiRes = await fetchWithTimeout(
+          `${baseUrl}/api/v1/validate/order?api_token=${encodeURIComponent(token)}`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify({ tracking }),
+          }
+        );
       }
 
       const data = (await apiRes.json().catch(() => null)) as Record<string, unknown> | null;
@@ -1075,7 +1138,7 @@ export async function processEcotrackAction(params: {
     }
     try {
       const apiRes = await fetchWithTimeout(
-        `${baseUrl}/api/v1/delete/order?tracking=${encodeURIComponent(tracking)}`,
+        `${baseUrl}/api/v1/delete/order?api_token=${encodeURIComponent(token)}&tracking=${encodeURIComponent(tracking)}`,
         {
           method: 'DELETE',
           headers: {
@@ -1132,7 +1195,7 @@ export async function processEcotrackAction(params: {
       }
 
       const apiRes = await fetchWithTimeout(
-        `${baseUrl}/api/v1/get/orders?tracking=${encodeURIComponent(tracking)}`,
+        `${baseUrl}/api/v1/get/orders?api_token=${encodeURIComponent(token)}&tracking=${encodeURIComponent(tracking)}`,
         {
           headers: {
             Authorization: `Bearer ${token}`,
@@ -1189,7 +1252,7 @@ export async function processEcotrackAction(params: {
 
     try {
       const apiRes = await fetchWithTimeout(
-        `${baseUrl}/api/v1/get/order/label?tracking=${encodeURIComponent(tracking)}`,
+        `${baseUrl}/api/v1/get/order/label?api_token=${encodeURIComponent(token)}&tracking=${encodeURIComponent(tracking)}`,
         {
           headers: {
             Authorization: `Bearer ${token}`,

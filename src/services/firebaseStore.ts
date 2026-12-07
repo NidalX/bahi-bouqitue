@@ -88,21 +88,22 @@ function buildProductFirestoreDoc(prod: Product): Product {
       ).slice(0, 20)
     : [];
 
+  const rawImage = String(prod.image || '').trim();
+  const cleanImage = rawImage.startsWith('data:image/') ? '' : rawImage.slice(0, 2048);
+
   return {
     id: sanitizeId(prod.id),
     name: String(prod.name || '').slice(0, 180),
     category: String(prod.category || 'ملابس رجالية').slice(0, 100),
     price: Math.max(0, Math.round(Number(prod.price || 0))),
     description: String(prod.description || '').slice(0, 1000),
-    image: String(prod.image || '').slice(0, 400000),
+    image: cleanImage,
     galleryImages: Array.isArray(prod.galleryImages)
       ? prod.galleryImages
           .slice(0, 10)
-          .map((u) => {
-            const val = String(u || '').trim();
-            return val.startsWith('data:image/') ? val.slice(0, 400000) : val.slice(0, 2048);
-          })
-          .filter(Boolean)
+          .map((u) => String(u || '').trim())
+          .filter((val) => Boolean(val) && !val.startsWith('data:image/'))
+          .map((val) => val.slice(0, 2048))
       : [],
     colors: cleanColors,
     ...(prod.colorStocks ? { colorStocks: prod.colorStocks } : {}),

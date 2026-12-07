@@ -5,8 +5,29 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+declare global {
+  interface Window {
+    __bahiDeferredInstallPrompt?: BeforeInstallPromptEvent | null;
+  }
+}
+
+function detectInAppBrowser(ua: string): boolean {
+  return /whatsapp|fbav|fban|instagram|line|snapchat|tiktok|wv\)/i.test(ua);
+}
+
+function detectIframe(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return window.__bahiDeferredInstallPrompt || null;
+  });
   const [isInstalled, setIsInstalled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return (
@@ -17,6 +38,14 @@ export function usePWAInstall() {
   const [isIOS, setIsIOS] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return /iphone|ipad|ipod/.test(window.navigator.userAgent.toLowerCase());
+  });
+  const [isInAppBrowser, setIsInAppBrowser] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return detectInAppBrowser(window.navigator.userAgent.toLowerCase());
+  });
+  const [isInIframe, setIsInIframe] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return detectIframe();
   });
 
   useEffect(() => {
@@ -31,13 +60,22 @@ export function usePWAInstall() {
 
     const userAgent = window.navigator.userAgent.toLowerCase();
     setIsIOS(/iphone|ipad|ipod/.test(userAgent));
+    setIsInAppBrowser(detectInAppBrowser(userAgent));
+    setIsInIframe(detectIframe());
+
+    if (window.__bahiDeferredInstallPrompt) {
+      setDeferredPrompt(window.__bahiDeferredInstallPrompt);
+    }
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
+      const promptEvent = e as BeforeInstallPromptEvent;
+      window.__bahiDeferredInstallPrompt = promptEvent;
+      setDeferredPrompt(promptEvent);
     };
 
     const handleAppInstalled = () => {
+      window.__bahiDeferredInstallPrompt = null;
       setIsInstalled(true);
       setDeferredPrompt(null);
     };
@@ -54,10 +92,12 @@ export function usePWAInstall() {
   }, []);
 
   const install = async (): Promise<boolean> => {
-    if (!deferredPrompt) return false;
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
+    const targetPrompt = deferredPrompt || window.__bahiDeferredInstallPrompt;
+    if (!targetPrompt) return false;
+    await targetPrompt.prompt();
+    const { outcome } = await targetPrompt.userChoice;
     if (outcome === 'accepted') {
+      window.__bahiDeferredInstallPrompt = null;
       setIsInstalled(true);
       setDeferredPrompt(null);
       return true;
@@ -69,6 +109,8 @@ export function usePWAInstall() {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
     isIOS,
+    isInAppBrowser,
+    isInIframe,
     install,
   };
 }

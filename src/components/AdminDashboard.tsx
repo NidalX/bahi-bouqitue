@@ -4,10 +4,9 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
-  CloudUpload,
-  Database,
   FileDown,
   ImagePlus,
+  Link2,
   LogOut,
   MapPin,
   Package,
@@ -22,15 +21,12 @@ import {
   ShoppingCart,
   Trash2,
   Truck,
-  Upload,
   X,
 } from 'lucide-react';
 import { useFirebase } from '../context/FirebaseContext';
 import {
   deleteOrdersFromFirestore,
   deleteProductFromFirestore,
-  migrateStoreJsonToFirebase,
-  saveCloudinarySettingsToFirestore,
   saveDeliveryConfigToFirestore,
   saveOrderEcotrackInfoInFirestore,
   saveProductToFirestore,
@@ -38,8 +34,6 @@ import {
   subscribeAdminAllCollections,
   subscribeAdminOrders,
   updateOrderStatusInFirestore,
-  uploadProductImageToCloudinary,
-  type MigrationReport,
 } from '../services/firebaseStore';
 import type {
   DeliveryOffice,
@@ -50,17 +44,10 @@ import type {
   SizeKey,
   SocialChannel,
   SocialPlatform,
-  StoreData,
-  StoreSettings,
   WilayaData,
   WilayaRegion,
 } from '../types/store';
 import { SIZES } from '../types/store';
-import {
-  dataUrlToBlob,
-  getCloudinaryConfig,
-  saveLocalCloudinaryConfig,
-} from '../utils/cloudinary';
 import { formatDzd, getTotalProductStock } from '../utils/delivery';
 import { exportOrdersToPdf } from '../utils/ordersPdf';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -73,15 +60,6 @@ interface AdminDashboardProps {
   socials: SocialChannel[];
   onClose: () => void;
 }
-
-const IMAGE_PRESETS = [
-  { label: 'جاكيت صوفي أسود', url: '/src/assets/images/prod_wool_jacket_1796152829836.jpg' },
-  { label: 'قميص كتان زيتوني', url: '/src/assets/images/prod_linen_shirt_1796152829625.jpg' },
-  { label: 'سروال رمادي بطيات', url: '/src/assets/images/prod_cargo_trousers_1796152830251.jpg' },
-  { label: 'بولو تريكو إسبريسو', url: '/src/assets/images/prod_knit_polo_1796152831144.jpg' },
-  { label: 'بومبر سويد أسود', url: '/src/assets/images/prod_leather_bomber_1796152830954.jpg' },
-  { label: 'طقم أوفرشيرت', url: '/src/assets/images/hero_bahi_menswear_1796152829256.jpg' },
-];
 
 const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   new: 'طلب جديد',
@@ -131,18 +109,19 @@ export function AdminDashboard({
   } = useFirebase();
 
   const [orders, setOrders] = useState<Order[]>([]);
-  const [storeSettings, setStoreSettings] = useState<StoreSettings | null>(null);
   const [activeTab, setActiveTab] = useState<
-    'orders' | 'products' | 'delivery' | 'socials' | 'migration'
+    'orders' | 'products' | 'delivery' | 'socials'
   >('orders');
   const [errorBanner, setErrorBanner] = useState('');
-  const [uploadingId, setUploadingId] = useState<string | null>(null);
 
   // Orders state
   const [orderFilter, setOrderFilter] = useState<OrderStatus | 'all'>('all');
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [showExportDeleteConfirm, setShowExportDeleteConfirm] = useState(false);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [ordersToDeleteConfirm, setOrdersToDeleteConfirm] = useState<Order[] | null>(null);
+  const [deletingOrders, setDeletingOrders] = useState(false);
 
   // Ecotrack integration state
   const [ecotrackBusyOrderId, setEcotrackBusyOrderId] = useState<string | null>(null);
@@ -166,16 +145,7 @@ export function AdminDashboard({
     selectedCommune: string;
   } | null>(null);
 
-  // Cloudinary & Base64 migration state
-  const initialCloudinary = useMemo(() => getCloudinaryConfig(null), []);
-  const [cloudinaryCloudName, setCloudinaryCloudName] = useState(initialCloudinary.cloudName);
-  const [cloudinaryUploadPreset, setCloudinaryUploadPreset] = useState(
-    initialCloudinary.uploadPreset
-  );
-  const [savingCloudinaryConfig, setSavingCloudinaryConfig] = useState(false);
-  const [cloudinaryNotice, setCloudinaryNotice] = useState('');
-  const [convertingBase64, setConvertingBase64] = useState(false);
-  const [base64ConversionProgress, setBase64ConversionProgress] = useState('');
+  const [productsNotice, setProductsNotice] = useState('');
 
   // Products state
   const [localProducts, setLocalProducts] = useState<Product[]>(products);
@@ -185,12 +155,15 @@ export function AdminDashboard({
     category: 'ملابس رجالية',
     price: 5500,
     description: '',
-    image: IMAGE_PRESETS[0].url,
+    image: '',
     galleryImages: [] as string[],
     colors: [] as string[],
     stock: { S: 5, M: 8, L: 8, XL: 4, XXL: 3 } as Record<SizeKey, number>,
     published: true,
   });
+  const [newGalleryUrlInput, setNewGalleryUrlInput] = useState('');
+  const [editGalleryUrlInputs, setEditGalleryUrlInputs] = useState<Record<string, string>>({});
+  const [savedProductId, setSavedProductId] = useState<string | null>(null);
   const [newColorInput, setNewColorInput] = useState('');
   const [editColorInputs, setEditColorInputs] = useState<Record<string, string>>({});
   const [showNewProductForm, setShowNewProductForm] = useState(false);
@@ -229,13 +202,6 @@ export function AdminDashboard({
   const [newSocialValue, setNewSocialValue] = useState('');
   const [newSocialUrl, setNewSocialUrl] = useState('');
 
-  // Migration state
-  const [migrateImagesToStorage, setMigrateImagesToStorage] = useState(true);
-  const [migrating, setMigrating] = useState(false);
-  const [migrationProgress, setMigrationProgress] = useState('');
-  const [migrationError, setMigrationError] = useState('');
-  const [migrationReport, setMigrationReport] = useState<MigrationReport | null>(null);
-
   useEffect(() => {
     setLocalProducts(products);
   }, [products]);
@@ -268,13 +234,16 @@ export function AdminDashboard({
     const unsubOrders = subscribeAdminOrders(
       (list) => {
         setOrders(list);
+        setSelectedOrderIds((prev) =>
+          prev.filter((id) => list.some((ord) => ord.id === id))
+        );
         setErrorBanner('');
       },
       () => setErrorBanner('تعذر تحميل الطلبات من قاعدة البيانات، تأكد من اتصال الإنترنت')
     );
 
     const unsubAll = subscribeAdminAllCollections((partial) => {
-      if (partial.products && partial.products.length > 0) {
+      if (partial.products) {
         setLocalProducts(partial.products);
       }
       if (partial.offices && partial.offices.length > 0) {
@@ -287,19 +256,9 @@ export function AdminDashboard({
         setLocalOverrides(partial.municipalityOverrides);
         setPersistedOverrideIds(partial.municipalityOverrides.map((o) => o.id));
       }
-      if (partial.socials && partial.socials.length > 0) {
+      if (partial.socials) {
         setLocalSocials(partial.socials);
         setPersistedSocialIds(partial.socials.map((s) => s.id));
-      }
-      if (partial.settings !== undefined) {
-        setStoreSettings(partial.settings);
-        const resolved = getCloudinaryConfig(partial.settings);
-        if (resolved.cloudName) {
-          setCloudinaryCloudName((prev) => prev || resolved.cloudName);
-        }
-        if (resolved.uploadPreset) {
-          setCloudinaryUploadPreset((prev) => prev || resolved.uploadPreset);
-        }
       }
     });
 
@@ -657,7 +616,7 @@ export function AdminDashboard({
     setExportingPdf(true);
     setErrorBanner('');
     try {
-      const filename = await exportOrdersToPdf(orders);
+      await exportOrdersToPdf(orders);
       const ids = orders.map((o) => o.id);
       await deleteOrdersFromFirestore(ids);
       try {
@@ -675,6 +634,7 @@ export function AdminDashboard({
       } catch {
         // Ignore Express mirror error when running offline or statically
       }
+      setSelectedOrderIds([]);
       setShowExportDeleteConfirm(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'تعذر تصدير الطلبات أو حذفها';
@@ -684,174 +644,97 @@ export function AdminDashboard({
     }
   };
 
-  const cloudinaryReady = Boolean(cloudinaryCloudName.trim() && cloudinaryUploadPreset.trim());
+  const toggleOrderSelection = (orderId: string) => {
+    setSelectedOrderIds((prev) =>
+      prev.includes(orderId) ? prev.filter((id) => id !== orderId) : [...prev, orderId]
+    );
+  };
 
-  const base64Stats = useMemo(() => {
-    let productsWithBase64 = 0;
-    let totalBase64Images = 0;
-    for (const p of localProducts) {
-      let has = false;
-      if (typeof p.image === 'string' && p.image.startsWith('data:image/')) {
-        totalBase64Images += 1;
-        has = true;
-      }
-      if (Array.isArray(p.galleryImages)) {
-        for (const g of p.galleryImages) {
-          if (typeof g === 'string' && g.startsWith('data:image/')) {
-            totalBase64Images += 1;
-            has = true;
-          }
+  const toggleSelectAllFilteredOrders = () => {
+    const filteredIds = filteredOrders.map((o) => o.id);
+    if (filteredIds.length === 0) return;
+    const allSelected = filteredIds.every((id) => selectedOrderIds.includes(id));
+    if (allSelected) {
+      setSelectedOrderIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
+    } else {
+      setSelectedOrderIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  };
+
+  const handleConfirmDeleteOrders = async () => {
+    if (!ordersToDeleteConfirm || ordersToDeleteConfirm.length === 0 || deletingOrders) return;
+    setDeletingOrders(true);
+    setErrorBanner('');
+    try {
+      const ids = ordersToDeleteConfirm.map((o) => o.id);
+      await deleteOrdersFromFirestore(ids);
+      try {
+        const token = await getAuthToken();
+        if (token) {
+          await fetch('/api/admin/orders', {
+            method: 'DELETE',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ orderIds: ids }),
+          });
         }
+      } catch {
+        // Ignore mirror error when running offline or statically
       }
-      if (has) productsWithBase64 += 1;
-    }
-    return { productsWithBase64, totalBase64Images };
-  }, [localProducts]);
-
-  const handleSaveCloudinarySettings = async () => {
-    const cloudName = cloudinaryCloudName.trim();
-    const uploadPreset = cloudinaryUploadPreset.trim();
-    if (!cloudName || !uploadPreset) {
-      setErrorBanner('يرجى إدخال كل من Cloud Name و Upload Preset (Unsigned) قبل الحفظ.');
-      return;
-    }
-    setSavingCloudinaryConfig(true);
-    setErrorBanner('');
-    setCloudinaryNotice('');
-    try {
-      saveLocalCloudinaryConfig(cloudName, uploadPreset);
-      await saveCloudinarySettingsToFirestore(cloudName, uploadPreset);
-      setCloudinaryNotice('تم حفظ إعدادات Cloudinary بنجاح. يمكنك الآن رفع الصور مباشرة.');
+      setSelectedOrderIds((prev) => prev.filter((id) => !ids.includes(id)));
+      setOrdersToDeleteConfirm(null);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'تعذر حفظ إعدادات Cloudinary');
+      setErrorBanner(err instanceof Error ? err.message : 'تعذر حذف الطلبات المحددة');
     } finally {
-      setSavingCloudinaryConfig(false);
+      setDeletingOrders(false);
     }
   };
 
-  // Direct compressed browser upload to Cloudinary (never saves Base64 into Firestore)
-  const uploadImageFile = async (
-    productId: string,
-    file: File
-  ): Promise<string | null> => {
-    const cloudName = cloudinaryCloudName.trim();
-    const uploadPreset = cloudinaryUploadPreset.trim();
-    if (!cloudName || !uploadPreset) {
-      setErrorBanner(
-        'يرجى إدخال وحفظ Cloud Name و Upload Preset لخدمة Cloudinary أعلاه قبل رفع الصور.'
-      );
-      return null;
-    }
+  const hasLegacyBase64Images = useMemo(
+    () =>
+      localProducts.some(
+        (p) =>
+          (typeof p.image === 'string' && p.image.startsWith('data:image/')) ||
+          (Array.isArray(p.galleryImages) &&
+            p.galleryImages.some((g) => typeof g === 'string' && g.startsWith('data:image/')))
+      ),
+    [localProducts]
+  );
+  const [clearingLegacyImages, setClearingLegacyImages] = useState(false);
 
-    setUploadingId(productId);
-    setErrorBanner('');
-    try {
-      const { url } = await uploadProductImageToCloudinary({
-        fileBlob: file,
-        cloudName,
-        uploadPreset,
-        fileName: file.name,
-      });
-      return url;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setErrorBanner(`تعذر رفع الصورة: ${msg}`);
-      return null;
-    } finally {
-      setUploadingId(null);
-    }
-  };
-
-  const handleConvertBase64ToCloudinary = async () => {
-    const cloudName = cloudinaryCloudName.trim();
-    const uploadPreset = cloudinaryUploadPreset.trim();
-    if (!cloudName || !uploadPreset) {
-      setErrorBanner(
-        'يرجى إدخال وحفظ Cloud Name و Upload Preset لخدمة Cloudinary أولاً قبل تحويل الصور القديمة.'
-      );
-      return;
-    }
-
+  const handleClearLegacyBase64Images = async () => {
+    if (clearingLegacyImages) return;
     const targets = localProducts.filter(
       (p) =>
         (typeof p.image === 'string' && p.image.startsWith('data:image/')) ||
         (Array.isArray(p.galleryImages) &&
           p.galleryImages.some((g) => typeof g === 'string' && g.startsWith('data:image/')))
     );
+    if (targets.length === 0) return;
 
-    if (targets.length === 0) {
-      setCloudinaryNotice('جميع صور المنتجات تستخدم روابط قصيرة بالفعل.');
-      return;
-    }
-
-    setConvertingBase64(true);
+    setClearingLegacyImages(true);
     setErrorBanner('');
-    setCloudinaryNotice('');
-    let convertedImages = 0;
-
     try {
-      for (let idx = 0; idx < targets.length; idx++) {
-        const prod = targets[idx];
-        setBase64ConversionProgress(
-          `جاري تحويل صور «${prod.name}» (${idx + 1}/${targets.length})...`
-        );
-
-        let nextImage = prod.image;
-        if (typeof prod.image === 'string' && prod.image.startsWith('data:image/')) {
-          const blob = await dataUrlToBlob(prod.image);
-          const uploaded = await uploadProductImageToCloudinary({
-            fileBlob: blob,
-            cloudName,
-            uploadPreset,
-            fileName: `${prod.id}_main.jpg`,
-          });
-          nextImage = uploaded.url;
-          convertedImages += 1;
-        }
-
-        let nextGallery = Array.isArray(prod.galleryImages) ? [...prod.galleryImages] : [];
-        if (nextGallery.some((g) => typeof g === 'string' && g.startsWith('data:image/'))) {
-          const updatedGallery: string[] = [];
-          for (let gIdx = 0; gIdx < nextGallery.length; gIdx++) {
-            const g = nextGallery[gIdx];
-            if (typeof g === 'string' && g.startsWith('data:image/')) {
-              const gBlob = await dataUrlToBlob(g);
-              const uploadedG = await uploadProductImageToCloudinary({
-                fileBlob: gBlob,
-                cloudName,
-                uploadPreset,
-                fileName: `${prod.id}_gallery_${gIdx + 1}.jpg`,
-              });
-              updatedGallery.push(uploadedG.url);
-              convertedImages += 1;
-            } else if (g) {
-              updatedGallery.push(g);
-            }
-          }
-          nextGallery = updatedGallery;
-        }
-
-        const updatedProd: Product = {
+      for (const prod of targets) {
+        const cleaned: Product = {
           ...prod,
-          image: nextImage,
-          galleryImages: nextGallery,
+          image:
+            typeof prod.image === 'string' && prod.image.startsWith('data:image/')
+              ? ''
+              : prod.image,
+          galleryImages: (prod.galleryImages || []).filter(
+            (g) => typeof g === 'string' && !g.startsWith('data:image/')
+          ),
         };
-        await saveProductToFirestore(updatedProd);
-        setLocalProducts((prev) =>
-          prev.map((item) => (item.id === prod.id ? updatedProd : item))
-        );
+        await saveProductToFirestore(cleaned);
       }
-
-      setCloudinaryNotice(
-        `تم تحويل ${convertedImages} صورة قديمة من Base64 إلى روابط Cloudinary قصيرة وتحديث Firestore بنجاح.`
-      );
+      setProductsNotice('تم مسح جميع صور Base64 القديمة من المنتجات بنجاح.');
     } catch (err) {
-      setErrorBanner(
-        err instanceof Error ? err.message : 'تعذر إكمال تحويل الصور القديمة إلى Cloudinary'
-      );
+      setErrorBanner(err instanceof Error ? err.message : 'تعذر مسح صور Base64 القديمة');
     } finally {
-      setConvertingBase64(false);
-      setBase64ConversionProgress('');
+      setClearingLegacyImages(false);
     }
   };
 
@@ -938,12 +821,13 @@ export function AdminDashboard({
         category: 'ملابس رجالية',
         price: 5500,
         description: '',
-        image: IMAGE_PRESETS[0].url,
+        image: '',
         galleryImages: [],
         colors: [],
         stock: { S: 5, M: 8, L: 8, XL: 4, XXL: 3 },
         published: true,
       });
+      setNewGalleryUrlInput('');
       setNewColorInput('');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'تعذر حفظ المنتج');
@@ -964,6 +848,10 @@ export function AdminDashboard({
         },
         published: prod.published !== false,
       });
+      setSavedProductId(prod.id);
+      setTimeout(() => {
+        setSavedProductId((curr) => (curr === prod.id ? null : curr));
+      }, 2400);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'تعذر حفظ المنتج');
     }
@@ -1145,59 +1033,6 @@ export function AdminDashboard({
     }
   };
 
-  // Data Migration handler (fetches data/store.json securely via Firebase-Admin verified Express endpoint)
-  const handleRunMigration = async () => {
-    if (!user) return;
-    setMigrating(true);
-    setMigrationError('');
-    setMigrationProgress('جاري التحقق من جلسة الإدارة وجلب بيانات store.json...');
-    setErrorBanner('');
-    try {
-      const token = await getAuthToken();
-      if (!token) {
-        throw new Error('يرجى تسجيل الدخول بحساب الإدارة أولاً');
-      }
-      const res = await fetch('/api/migration/source', {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-      const ct = res.headers.get('content-type') || '';
-      if (!ct.includes('application/json')) {
-        throw new Error('تعذر قراءة ملف data/store.json من الخادم');
-      }
-      const payload = (await res.json()) as {
-        backupCreated?: boolean;
-        source?: StoreData;
-        error?: string;
-      };
-      if (!res.ok || !payload.source) {
-        throw new Error(payload.error || 'تعذر قراءة ملف data/store.json من الخادم');
-      }
-
-      const report = await migrateStoreJsonToFirebase({
-        sourceData: payload.source,
-        adminUid: user.uid,
-        adminEmail: user.email || '',
-        migrateImagesToStorage,
-        cloudinaryConfig: {
-          cloudName: cloudinaryCloudName,
-          uploadPreset: cloudinaryUploadPreset,
-        },
-        onProgress: (msg) => setMigrationProgress(msg),
-      });
-      setMigrationReport(report);
-      setMigrationProgress('');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'حدث خطأ أثناء ترحيل البيانات';
-      setMigrationError(msg);
-      setErrorBanner(msg);
-      setMigrationProgress('');
-    } finally {
-      setMigrating(false);
-    }
-  };
-
   // Auth loading state
   if (!authReady) {
     return (
@@ -1234,8 +1069,8 @@ export function AdminDashboard({
           </div>
 
           <p className="text-sm text-[#4A4C52] leading-relaxed">
-            سجّل الدخول بحساب Google المصرّح له بإدارة المتجر للوصول إلى الطلبات، المخزون، أسعار التوصيل
-            لـ 69 ولاية، وترحيل البيانات إلى Firestore.
+            سجّل الدخول بحساب Google المصرّح له بإدارة المتجر للوصول إلى الطلبات، المخزون، وأسعار التوصيل
+            لـ 69 ولاية.
           </p>
 
           {authError && (
@@ -1382,17 +1217,6 @@ export function AdminDashboard({
             <Share2 className="h-4 w-4" />
             <span>التواصل والسوشيال</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('migration')}
-            className={`inline-flex items-center gap-1.5 sm:gap-2 rounded-lg px-3 sm:px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors shrink-0 ${
-              activeTab === 'migration' ? 'bg-[#141518] text-white' : 'text-[#4A4C52] hover:bg-black/5'
-            }`}
-          >
-            <Database className="h-4 w-4" />
-            <span>ترحيل Firebase</span>
-          </button>
         </nav>
 
         <div className="hidden lg:flex items-center gap-2">
@@ -1471,21 +1295,53 @@ export function AdminDashboard({
                   ))}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto justify-between sm:justify-end">
+                <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-between sm:justify-end">
                   <span className="text-[11px] sm:text-xs text-[#64676E]">
                     يتم خصم المخزون فقط عند اختيار «تم التسليم»
                   </span>
-                  <button
-                    type="button"
-                    disabled={orders.length === 0 || exportingPdf}
-                    onClick={() => setShowExportDeleteConfirm(true)}
-                    className="inline-flex items-center gap-2 rounded-lg bg-[#8A2E2E] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#722424] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                  >
-                    <FileDown className="h-4 w-4" />
-                    <span>
-                      {exportingPdf ? 'جاري التصدير والحذف...' : 'حفظ الطلبات PDF وحذفها'}
-                    </span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {filteredOrders.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={toggleSelectAllFilteredOrders}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-black/14 bg-white px-3 py-2 text-xs font-semibold text-[#141518] hover:bg-[#F6F6F4] cursor-pointer"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        <span>
+                          {filteredOrders.every((o) => selectedOrderIds.includes(o.id))
+                            ? 'إلغاء تحديد الكل'
+                            : 'تحديد الكل'}
+                        </span>
+                      </button>
+                    )}
+
+                    {selectedOrderIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOrdersToDeleteConfirm(
+                            orders.filter((o) => selectedOrderIds.includes(o.id))
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#C53030]/35 bg-[#FDF2F2] px-3 py-2 text-xs font-semibold text-[#9B1C1C] hover:bg-[#8A2E2E] hover:text-white transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>حذف المحدد ({selectedOrderIds.length})</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={orders.length === 0 || exportingPdf}
+                      onClick={() => setShowExportDeleteConfirm(true)}
+                      className="inline-flex items-center gap-2 rounded-lg bg-[#8A2E2E] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#722424] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      <FileDown className="h-4 w-4" />
+                      <span>
+                        {exportingPdf ? 'جاري التصدير والحذف...' : 'حفظ الطلبات PDF وحذفها'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -1547,152 +1403,177 @@ export function AdminDashboard({
               <div className="rounded-xl bg-white border border-black/8 overflow-hidden">
                 {filteredOrders.length === 0 ? (
                   <div className="py-16 text-center text-sm text-[#64676E] px-4">
-                    لا توجد طلبات مطابقة حالياً في Firestore. ستظهر الطلبات هنا فور تسجيل أي طلب أو بعد
-                    ترحيل البيانات.
+                    لا توجد طلبات مطابقة حالياً. ستظهر الطلبات الجديدة هنا فور تسجيلها في المتجر.
                   </div>
                 ) : (
                   <>
                     {/* Mobile Cards View */}
                     <div className="md:hidden divide-y divide-black/10">
-                      {filteredOrders.map((ord) => (
-                        <div key={ord.id} className="p-4 space-y-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <div>
-                              <span className="font-mono-num text-sm font-bold text-[#141518]">
-                                {ord.orderNumber}
-                              </span>
-                              <p className="text-[11px] text-[#64676E]">
-                                {ord.createdAt
-                                  ? new Date(ord.createdAt).toLocaleString('ar-DZ', {
-                                      month: '2-digit',
-                                      day: '2-digit',
-                                      hour: '2-digit',
-                                      minute: '2-digit',
-                                    })
-                                  : ''}
-                              </p>
-                            </div>
-                            <span className="font-mono-num text-sm font-bold text-[#1E6F4E]">
-                              {formatDzd(ord.total)}
-                            </span>
-                          </div>
-
-                          <div className="grid grid-cols-1 gap-1.5 text-xs bg-[#FAF9F7] rounded-lg p-3 border border-black/6">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-bold text-[#141518]">{ord.customerName}</span>
-                              <a
-                                href={`tel:${ord.customerPhone}`}
-                                dir="ltr"
-                                className="font-mono-num font-semibold text-[#141518] underline"
-                              >
-                                {ord.customerPhone}
-                              </a>
-                            </div>
-                            <p className="text-[#4A4C52]">
-                              {ord.wilayaCode} {ord.wilayaName} — {ord.municipality}
-                            </p>
-                            <p className="text-[#64676E]">
-                              {ord.officeName} · {ord.deliveryType === 'home' ? 'للمنزل' : 'للمكتب'} (
-                              {formatDzd(ord.deliveryFee)})
-                            </p>
-                            {ord.addressNote && (
-                              <p className="text-[#5C5E64] pt-1 border-t border-black/6">
-                                ملاحظة: {ord.addressNote}
-                              </p>
-                            )}
-                          </div>
-
-                          <div className="space-y-1 text-xs">
-                            {ord.items.map((it, idx) => (
-                              <div
-                                key={idx}
-                                className="flex items-center justify-between gap-2 text-[#141518]"
-                              >
-                                <span>
-                                  {it.productName} ({it.size}
-                                  {it.color ? ` · ${it.color}` : ''}) × {it.quantity}
-                                </span>
-                                <span className="font-mono-num text-[#64676E]">
-                                  {formatDzd(it.unitPrice * it.quantity)}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-
-                          <select
-                            value={ord.status}
-                            disabled={updatingOrderId === ord.id}
-                            onChange={(e) =>
-                              handleOrderStatusChange(ord.id, e.target.value as OrderStatus)
-                            }
-                            className="w-full h-11 rounded-lg border border-black/14 bg-white px-3 text-base sm:text-xs font-semibold disabled:opacity-50"
+                      {filteredOrders.map((ord) => {
+                        const isSelected = selectedOrderIds.includes(ord.id);
+                        return (
+                          <div
+                            key={ord.id}
+                            className={`p-4 space-y-3 ${isSelected ? 'bg-[#FAF9F7]' : ''}`}
                           >
-                            {(Object.keys(ORDER_STATUS_LABELS) as OrderStatus[]).map((st) => (
-                              <option key={st} value={st}>
-                                الحالة: {ORDER_STATUS_LABELS[st]}
-                              </option>
-                            ))}
-                          </select>
-
-                          <div className="pt-2 border-t border-black/8 flex flex-wrap items-center justify-between gap-2">
-                            {ord.ecotrackTracking ? (
-                              <>
-                                <div className="text-[11px] space-y-0.5">
-                                  <p className="font-mono-num font-bold text-[#1E6F4E]">
-                                    Ecotrack: {ord.ecotrackTracking}
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2.5">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`تحديد الطلب ${ord.orderNumber}`}
+                                  checked={isSelected}
+                                  onChange={() => toggleOrderSelection(ord.id)}
+                                  className="h-4 w-4 rounded accent-[#141518]"
+                                />
+                                <div>
+                                  <span className="font-mono-num text-sm font-bold text-[#141518]">
+                                    {ord.orderNumber}
+                                  </span>
+                                  <p className="text-[11px] text-[#64676E]">
+                                    {ord.createdAt
+                                      ? new Date(ord.createdAt).toLocaleString('ar-DZ', {
+                                          month: '2-digit',
+                                          day: '2-digit',
+                                          hour: '2-digit',
+                                          minute: '2-digit',
+                                        })
+                                      : ''}
                                   </p>
-                                  {ord.ecotrackStatus && (
-                                    <p className="text-[#5C5E64]">{ord.ecotrackStatus}</p>
-                                  )}
                                 </div>
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={ecotrackBusyOrderId === ord.id}
-                                    onClick={() => handleTrackEcotrackOrder(ord)}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-black/14 bg-white px-2.5 py-1.5 text-[11px] font-semibold hover:bg-black/5 disabled:opacity-50"
-                                  >
-                                    <RefreshCw className="h-3.5 w-3.5" />
-                                    <span>تتبع</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={ecotrackBusyOrderId === ord.id}
-                                    onClick={() => handleValidateEcotrackOrder(ord)}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-[#1E6F4E]/30 bg-[#F2F7F4] text-[#1E6F4E] px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[#1E6F4E] hover:text-white disabled:opacity-50"
-                                  >
-                                    <Check className="h-3.5 w-3.5" />
-                                    <span>تأكيد الشحن</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={ecotrackBusyOrderId === ord.id}
-                                    onClick={() => handleDownloadEcotrackLabel(ord)}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-[#141518] text-white px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[#272930] disabled:opacity-50"
-                                  >
-                                    <Printer className="h-3.5 w-3.5" />
-                                    <span>البوليصة</span>
-                                  </button>
-                                </div>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={ecotrackBusyOrderId === ord.id}
-                                onClick={() => handleSendOrderToEcotrack(ord)}
-                                className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#141518]/20 bg-[#FAF9F7] px-3 py-1.5 text-xs font-semibold text-[#141518] hover:bg-[#141518] hover:text-white transition-colors disabled:opacity-50"
-                              >
-                                <Send className="h-3.5 w-3.5" />
-                                <span>
-                                  {ecotrackBusyOrderId === ord.id
-                                    ? 'جاري الإرسال إلى Ecotrack...'
-                                    : 'إرسال إلى Ecotrack'}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono-num text-sm font-bold text-[#1E6F4E]">
+                                  {formatDzd(ord.total)}
                                 </span>
-                              </button>
-                            )}
+                                <button
+                                  type="button"
+                                  onClick={() => setOrdersToDeleteConfirm([ord])}
+                                  aria-label={`حذف الطلب ${ord.orderNumber}`}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#C53030]/25 bg-[#FDF2F2] px-2 py-1 text-[11px] font-semibold text-[#8A2E2E] hover:bg-[#8A2E2E] hover:text-white transition-colors"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  <span>حذف</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-1.5 text-xs bg-[#FAF9F7] rounded-lg p-3 border border-black/6">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-[#141518]">{ord.customerName}</span>
+                                <a
+                                  href={`tel:${ord.customerPhone}`}
+                                  dir="ltr"
+                                  className="font-mono-num font-semibold text-[#141518] underline"
+                                >
+                                  {ord.customerPhone}
+                                </a>
+                              </div>
+                              <p className="text-[#4A4C52]">
+                                {ord.wilayaCode} {ord.wilayaName} — {ord.municipality}
+                              </p>
+                              <p className="text-[#64676E]">
+                                {ord.officeName} · {ord.deliveryType === 'home' ? 'للمنزل' : 'للمكتب'} (
+                                {formatDzd(ord.deliveryFee)})
+                              </p>
+                              {ord.addressNote && (
+                                <p className="text-[#5C5E64] pt-1 border-t border-black/6">
+                                  ملاحظة: {ord.addressNote}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="space-y-1 text-xs">
+                              {ord.items.map((it, idx) => (
+                                <div
+                                  key={idx}
+                                  className="flex items-center justify-between gap-2 text-[#141518]"
+                                >
+                                  <span>
+                                    {it.productName} ({it.size}
+                                    {it.color ? ` · ${it.color}` : ''}) × {it.quantity}
+                                  </span>
+                                  <span className="font-mono-num text-[#64676E]">
+                                    {formatDzd(it.unitPrice * it.quantity)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+
+                            <select
+                              value={ord.status}
+                              disabled={updatingOrderId === ord.id}
+                              onChange={(e) =>
+                                handleOrderStatusChange(ord.id, e.target.value as OrderStatus)
+                              }
+                              className="w-full h-11 rounded-lg border border-black/14 bg-white px-3 text-base sm:text-xs font-semibold disabled:opacity-50"
+                            >
+                              {(Object.keys(ORDER_STATUS_LABELS) as OrderStatus[]).map((st) => (
+                                <option key={st} value={st}>
+                                  الحالة: {ORDER_STATUS_LABELS[st]}
+                                </option>
+                              ))}
+                            </select>
+
+                            <div className="pt-2 border-t border-black/8 flex flex-wrap items-center justify-between gap-2">
+                              {ord.ecotrackTracking ? (
+                                <>
+                                  <div className="text-[11px] space-y-0.5">
+                                    <p className="font-mono-num font-bold text-[#1E6F4E]">
+                                      Ecotrack: {ord.ecotrackTracking}
+                                    </p>
+                                    {ord.ecotrackStatus && (
+                                      <p className="text-[#5C5E64]">{ord.ecotrackStatus}</p>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={ecotrackBusyOrderId === ord.id}
+                                      onClick={() => handleTrackEcotrackOrder(ord)}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-black/14 bg-white px-2.5 py-1.5 text-[11px] font-semibold hover:bg-black/5 disabled:opacity-50"
+                                    >
+                                      <RefreshCw className="h-3.5 w-3.5" />
+                                      <span>تتبع</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={ecotrackBusyOrderId === ord.id}
+                                      onClick={() => handleValidateEcotrackOrder(ord)}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-[#1E6F4E]/30 bg-[#F2F7F4] text-[#1E6F4E] px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[#1E6F4E] hover:text-white disabled:opacity-50"
+                                    >
+                                      <Check className="h-3.5 w-3.5" />
+                                      <span>تأكيد الشحن</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={ecotrackBusyOrderId === ord.id}
+                                      onClick={() => handleDownloadEcotrackLabel(ord)}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-[#141518] text-white px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[#272930] disabled:opacity-50"
+                                    >
+                                      <Printer className="h-3.5 w-3.5" />
+                                      <span>البوليصة</span>
+                                    </button>
+                                  </div>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={ecotrackBusyOrderId === ord.id}
+                                  onClick={() => handleSendOrderToEcotrack(ord)}
+                                  className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#141518]/20 bg-[#FAF9F7] px-3 py-1.5 text-xs font-semibold text-[#141518] hover:bg-[#141518] hover:text-white transition-colors disabled:opacity-50"
+                                >
+                                  <Send className="h-3.5 w-3.5" />
+                                  <span>
+                                    {ecotrackBusyOrderId === ord.id
+                                      ? 'جاري الإرسال إلى Ecotrack...'
+                                      : 'إرسال إلى Ecotrack'}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
 
                     {/* Desktop Table View */}
@@ -1700,6 +1581,18 @@ export function AdminDashboard({
                       <table className="w-full text-sm text-right border-collapse">
                         <thead className="bg-[#FAF9F7] border-b border-black/8 text-xs text-[#64676E]">
                           <tr>
+                            <th className="py-3 px-3 font-semibold w-10 text-center">
+                              <input
+                                type="checkbox"
+                                aria-label="تحديد جميع الطلبات الظاهرة"
+                                checked={
+                                  filteredOrders.length > 0 &&
+                                  filteredOrders.every((o) => selectedOrderIds.includes(o.id))
+                                }
+                                onChange={toggleSelectAllFilteredOrders}
+                                className="h-4 w-4 rounded accent-[#141518]"
+                              />
+                            </th>
                             <th className="py-3 px-4 font-semibold">رقم الطلب</th>
                             <th className="py-3 px-4 font-semibold">الزبون</th>
                             <th className="py-3 px-4 font-semibold">الولاية والبلدية</th>
@@ -1708,131 +1601,157 @@ export function AdminDashboard({
                             <th className="py-3 px-4 font-semibold">الإجمالي</th>
                             <th className="py-3 px-4 font-semibold">الحالة</th>
                             <th className="py-3 px-4 font-semibold">Ecotrack</th>
+                            <th className="py-3 px-3 font-semibold text-center">حذف</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-black/6 tabular-nums">
-                          {filteredOrders.map((ord) => (
-                            <tr key={ord.id} className="hover:bg-[#FAF9F7]/60">
-                              <td className="py-3.5 px-4 font-mono-num font-bold">
-                                {ord.orderNumber}
-                              </td>
-                              <td className="py-3.5 px-4">
-                                <p className="font-semibold text-[#141518]">{ord.customerName}</p>
-                                <a
-                                  href={`tel:${ord.customerPhone}`}
-                                  className="font-mono-num text-xs text-[#64676E] hover:underline"
-                                  dir="ltr"
-                                >
-                                  {ord.customerPhone}
-                                </a>
-                              </td>
-                              <td className="py-3.5 px-4 text-xs">
-                                <p className="font-semibold">
-                                  {ord.wilayaCode} {ord.wilayaName}
-                                </p>
-                                <p className="text-[#64676E]">{ord.municipality}</p>
-                                {ord.addressNote && (
-                                  <p className="text-[11px] text-[#7A7C82] mt-0.5 max-w-[200px] truncate">
-                                    {ord.addressNote}
+                          {filteredOrders.map((ord) => {
+                            const isSelected = selectedOrderIds.includes(ord.id);
+                            return (
+                              <tr
+                                key={ord.id}
+                                className={`hover:bg-[#FAF9F7]/60 ${isSelected ? 'bg-[#FAF9F7]' : ''}`}
+                              >
+                                <td className="py-3.5 px-3 text-center">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`تحديد الطلب ${ord.orderNumber}`}
+                                    checked={isSelected}
+                                    onChange={() => toggleOrderSelection(ord.id)}
+                                    className="h-4 w-4 rounded accent-[#141518]"
+                                  />
+                                </td>
+                                <td className="py-3.5 px-4 font-mono-num font-bold">
+                                  {ord.orderNumber}
+                                </td>
+                                <td className="py-3.5 px-4">
+                                  <p className="font-semibold text-[#141518]">{ord.customerName}</p>
+                                  <a
+                                    href={`tel:${ord.customerPhone}`}
+                                    className="font-mono-num text-xs text-[#64676E] hover:underline"
+                                    dir="ltr"
+                                  >
+                                    {ord.customerPhone}
+                                  </a>
+                                </td>
+                                <td className="py-3.5 px-4 text-xs">
+                                  <p className="font-semibold">
+                                    {ord.wilayaCode} {ord.wilayaName}
                                   </p>
-                                )}
-                              </td>
-                              <td className="py-3.5 px-4 text-xs">
-                                <p className="font-semibold">{ord.officeName}</p>
-                                <p className="text-[#64676E]">
-                                  {ord.deliveryType === 'home' ? 'للمنزل' : 'للمكتب'} (
-                                  {formatDzd(ord.deliveryFee)})
-                                </p>
-                              </td>
-                              <td className="py-3.5 px-4 text-xs space-y-1">
-                                {ord.items.map((it, idx) => (
-                                  <p key={idx}>
-                                    {it.productName} ({it.size}
-                                    {it.color ? ` · ${it.color}` : ''} × {it.quantity})
-                                  </p>
-                                ))}
-                              </td>
-                              <td className="py-3.5 px-4 font-mono-num font-bold">
-                                {formatDzd(ord.total)}
-                              </td>
-                              <td className="py-3.5 px-4">
-                                <select
-                                  value={ord.status}
-                                  disabled={updatingOrderId === ord.id}
-                                  onChange={(e) =>
-                                    handleOrderStatusChange(ord.id, e.target.value as OrderStatus)
-                                  }
-                                  className="h-9 rounded-lg border border-black/14 bg-white px-2.5 text-xs font-semibold disabled:opacity-50"
-                                >
-                                  {(Object.keys(ORDER_STATUS_LABELS) as OrderStatus[]).map((st) => (
-                                    <option key={st} value={st}>
-                                      {ORDER_STATUS_LABELS[st]}
-                                    </option>
-                                  ))}
-                                </select>
-                              </td>
-                              <td className="py-3.5 px-4">
-                                {ord.ecotrackTracking ? (
-                                  <div className="space-y-1.5 min-w-[140px]">
-                                    <p
-                                      className="font-mono-num text-xs font-bold text-[#1E6F4E]"
-                                      dir="ltr"
-                                    >
-                                      {ord.ecotrackTracking}
+                                  <p className="text-[#64676E]">{ord.municipality}</p>
+                                  {ord.addressNote && (
+                                    <p className="text-[11px] text-[#7A7C82] mt-0.5 max-w-[200px] truncate">
+                                      {ord.addressNote}
                                     </p>
-                                    {ord.ecotrackStatus && (
-                                      <p className="text-[11px] text-[#5C5E64]">
-                                        {ord.ecotrackStatus}
+                                  )}
+                                </td>
+                                <td className="py-3.5 px-4 text-xs">
+                                  <p className="font-semibold">{ord.officeName}</p>
+                                  <p className="text-[#64676E]">
+                                    {ord.deliveryType === 'home' ? 'للمنزل' : 'للمكتب'} (
+                                    {formatDzd(ord.deliveryFee)})
+                                  </p>
+                                </td>
+                                <td className="py-3.5 px-4 text-xs space-y-1">
+                                  {ord.items.map((it, idx) => (
+                                    <p key={idx}>
+                                      {it.productName} ({it.size}
+                                      {it.color ? ` · ${it.color}` : ''} × {it.quantity})
+                                    </p>
+                                  ))}
+                                </td>
+                                <td className="py-3.5 px-4 font-mono-num font-bold">
+                                  {formatDzd(ord.total)}
+                                </td>
+                                <td className="py-3.5 px-4">
+                                  <select
+                                    value={ord.status}
+                                    disabled={updatingOrderId === ord.id}
+                                    onChange={(e) =>
+                                      handleOrderStatusChange(ord.id, e.target.value as OrderStatus)
+                                    }
+                                    className="h-9 rounded-lg border border-black/14 bg-white px-2.5 text-xs font-semibold disabled:opacity-50"
+                                  >
+                                    {(Object.keys(ORDER_STATUS_LABELS) as OrderStatus[]).map((st) => (
+                                      <option key={st} value={st}>
+                                        {ORDER_STATUS_LABELS[st]}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </td>
+                                <td className="py-3.5 px-4">
+                                  {ord.ecotrackTracking ? (
+                                    <div className="space-y-1.5 min-w-[140px]">
+                                      <p
+                                        className="font-mono-num text-xs font-bold text-[#1E6F4E]"
+                                        dir="ltr"
+                                      >
+                                        {ord.ecotrackTracking}
                                       </p>
-                                    )}
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        disabled={ecotrackBusyOrderId === ord.id}
-                                        onClick={() => handleTrackEcotrackOrder(ord)}
-                                        className="inline-flex items-center gap-1 rounded-md border border-black/14 bg-white px-2 py-1 text-[11px] font-semibold hover:bg-black/5 disabled:opacity-50"
-                                      >
-                                        <RefreshCw className="h-3 w-3" />
-                                        <span>تحديث</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={ecotrackBusyOrderId === ord.id}
-                                        onClick={() => handleValidateEcotrackOrder(ord)}
-                                        className="inline-flex items-center gap-1 rounded-md border border-[#1E6F4E]/30 bg-[#F2F7F4] text-[#1E6F4E] px-2 py-1 text-[11px] font-semibold hover:bg-[#1E6F4E] hover:text-white disabled:opacity-50"
-                                      >
-                                        <Check className="h-3 w-3" />
-                                        <span>شحن</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={ecotrackBusyOrderId === ord.id}
-                                        onClick={() => handleDownloadEcotrackLabel(ord)}
-                                        className="inline-flex items-center gap-1 rounded-md bg-[#141518] text-white px-2 py-1 text-[11px] font-semibold hover:bg-[#272930] disabled:opacity-50"
-                                      >
-                                        <Printer className="h-3 w-3" />
-                                        <span>بوليصة</span>
-                                      </button>
+                                      {ord.ecotrackStatus && (
+                                        <p className="text-[11px] text-[#5C5E64]">
+                                          {ord.ecotrackStatus}
+                                        </p>
+                                      )}
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          disabled={ecotrackBusyOrderId === ord.id}
+                                          onClick={() => handleTrackEcotrackOrder(ord)}
+                                          className="inline-flex items-center gap-1 rounded-md border border-black/14 bg-white px-2 py-1 text-[11px] font-semibold hover:bg-black/5 disabled:opacity-50"
+                                        >
+                                          <RefreshCw className="h-3 w-3" />
+                                          <span>تحديث</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={ecotrackBusyOrderId === ord.id}
+                                          onClick={() => handleValidateEcotrackOrder(ord)}
+                                          className="inline-flex items-center gap-1 rounded-md border border-[#1E6F4E]/30 bg-[#F2F7F4] text-[#1E6F4E] px-2 py-1 text-[11px] font-semibold hover:bg-[#1E6F4E] hover:text-white disabled:opacity-50"
+                                        >
+                                          <Check className="h-3 w-3" />
+                                          <span>شحن</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={ecotrackBusyOrderId === ord.id}
+                                          onClick={() => handleDownloadEcotrackLabel(ord)}
+                                          className="inline-flex items-center gap-1 rounded-md bg-[#141518] text-white px-2 py-1 text-[11px] font-semibold hover:bg-[#272930] disabled:opacity-50"
+                                        >
+                                          <Printer className="h-3 w-3" />
+                                          <span>بوليصة</span>
+                                        </button>
+                                      </div>
                                     </div>
-                                  </div>
-                                ) : (
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={ecotrackBusyOrderId === ord.id}
+                                      onClick={() => handleSendOrderToEcotrack(ord)}
+                                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#141518]/20 bg-[#FAF9F7] px-3 py-1.5 text-xs font-semibold text-[#141518] hover:bg-[#141518] hover:text-white transition-colors whitespace-nowrap disabled:opacity-50"
+                                    >
+                                      <Send className="h-3.5 w-3.5" />
+                                      <span>
+                                        {ecotrackBusyOrderId === ord.id
+                                          ? 'جاري الإرسال...'
+                                          : 'إرسال لـ Ecotrack'}
+                                      </span>
+                                    </button>
+                                  )}
+                                </td>
+                                <td className="py-3.5 px-3 text-center">
                                   <button
                                     type="button"
-                                    disabled={ecotrackBusyOrderId === ord.id}
-                                    onClick={() => handleSendOrderToEcotrack(ord)}
-                                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#141518]/20 bg-[#FAF9F7] px-3 py-1.5 text-xs font-semibold text-[#141518] hover:bg-[#141518] hover:text-white transition-colors whitespace-nowrap disabled:opacity-50"
+                                    onClick={() => setOrdersToDeleteConfirm([ord])}
+                                    aria-label={`حذف الطلب ${ord.orderNumber}`}
+                                    className="p-2 rounded-lg text-[#8A2E2E] hover:bg-[#8A2E2E]/10 transition-colors cursor-pointer"
                                   >
-                                    <Send className="h-3.5 w-3.5" />
-                                    <span>
-                                      {ecotrackBusyOrderId === ord.id
-                                        ? 'جاري الإرسال...'
-                                        : 'إرسال لـ Ecotrack'}
-                                    </span>
+                                    <Trash2 className="h-4 w-4" />
                                   </button>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -1850,120 +1769,40 @@ export function AdminDashboard({
                     إدارة القطع الرجالية والمخزون (S – XXL)
                   </h2>
                   <p className="text-xs sm:text-sm text-[#5C5E64]">
-                    ارفع صور القطع مباشرة إلى Cloudinary بروابط قصيرة (تستهلك وحدة قراءة واحدة فقط في
-                    Firestore).
+                    أضف القطع وحدد المقاسات والألوان باستخدام روابط صور مباشرة (https://...) للحفاظ
+                    على سرعة المتجر وقلة استهلاك القراءات.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowNewProductForm((v) => !v)}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#141518] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#272930]"
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>{showNewProductForm ? 'إلغاء الإضافة' : 'إضافة قطعة جديدة'}</span>
-                </button>
-              </div>
-
-              {/* Cloudinary Unsigned Upload Settings & Base64 Migration Card */}
-              <div className="rounded-2xl bg-white border border-black/10 p-4 sm:p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <CloudUpload className="h-4 w-4 text-[#946B3B] shrink-0" />
-                    <div>
-                      <h3 className="text-sm font-bold text-[#141518]">
-                        إعدادات رفع الصور السريع (Cloudinary Unsigned)
-                      </h3>
-                      <p className="text-[11px] text-[#64676E]">
-                        يضغط الصور في المتصفح (حد أقصى 1200px) ويرفعها مباشرة بدون حفظ Base64 داخل
-                        Firestore.
-                      </p>
-                    </div>
-                  </div>
-                  <span
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
-                      cloudinaryReady
-                        ? 'bg-[#F2F7F4] border border-[#1E6F4E]/25 text-[#1E6F4E]'
-                        : 'bg-[#FDF8F1] border border-[#D2A773] text-[#7A5326]'
-                    }`}
+                <div className="flex flex-wrap items-center gap-2">
+                  {hasLegacyBase64Images && (
+                    <button
+                      type="button"
+                      disabled={clearingLegacyImages}
+                      onClick={handleClearLegacyBase64Images}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#C53030]/30 bg-[#FDF2F2] px-3.5 py-2.5 text-xs font-semibold text-[#8A2E2E] hover:bg-[#8A2E2E] hover:text-white disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      <span>
+                        {clearingLegacyImages ? 'جاري المسح...' : 'مسح صور Base64 القديمة'}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowNewProductForm((v) => !v)}
+                    className="inline-flex items-center gap-2 rounded-lg bg-[#141518] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#272930]"
                   >
-                    {cloudinaryReady ? 'جاهز للرفع المباشر' : 'بانتظار Cloud Name و Upload Preset'}
-                  </span>
+                    <Plus className="h-4 w-4" />
+                    <span>{showNewProductForm ? 'إلغاء الإضافة' : 'إضافة قطعة جديدة'}</span>
+                  </button>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                  <label className="sm:col-span-4 block space-y-1">
-                    <span className="text-xs font-semibold text-[#4A4C52]">Cloud Name</span>
-                    <input
-                      type="text"
-                      dir="ltr"
-                      value={cloudinaryCloudName}
-                      onChange={(e) => setCloudinaryCloudName(e.target.value)}
-                      placeholder="مثال: bahi-boutique"
-                      className="w-full h-10 rounded-lg border border-black/15 px-3 text-xs font-mono-num text-left"
-                    />
-                  </label>
-                  <label className="sm:col-span-5 block space-y-1">
-                    <span className="text-xs font-semibold text-[#4A4C52]">
-                      Upload Preset (من نوع Unsigned)
-                    </span>
-                    <input
-                      type="text"
-                      dir="ltr"
-                      value={cloudinaryUploadPreset}
-                      onChange={(e) => setCloudinaryUploadPreset(e.target.value)}
-                      placeholder="مثال: bahi_unsigned"
-                      className="w-full h-10 rounded-lg border border-black/15 px-3 text-xs font-mono-num text-left"
-                    />
-                  </label>
-                  <div className="sm:col-span-3">
-                    <button
-                      type="button"
-                      disabled={savingCloudinaryConfig}
-                      onClick={handleSaveCloudinarySettings}
-                      className="w-full h-10 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#141518] px-4 text-xs font-semibold text-white hover:bg-[#272930] disabled:opacity-60 cursor-pointer"
-                    >
-                      <Save className="h-3.5 w-3.5" />
-                      <span>
-                        {savingCloudinaryConfig ? 'جاري الحفظ...' : 'حفظ إعدادات الرفع'}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-
-                {cloudinaryNotice && (
-                  <div className="rounded-lg bg-[#F2F7F4] border border-[#1E6F4E]/25 px-3.5 py-2 text-xs font-semibold text-[#1E6F4E]">
-                    {cloudinaryNotice}
-                  </div>
-                )}
-
-                {base64Stats.totalBase64Images > 0 && (
-                  <div className="rounded-xl bg-[#FDF8F1] border border-[#D2A773] p-3.5 flex flex-wrap items-center justify-between gap-3">
-                    <div className="space-y-0.5 text-xs text-[#7A5326]">
-                      <p className="font-bold">
-                        تم رصد {base64Stats.totalBase64Images} صورة قديمة بصيغة Base64 (في{' '}
-                        {base64Stats.productsWithBase64} منتج)
-                      </p>
-                      <p className="text-[11px]">
-                        تحويلها إلى روابط Cloudinary يخفض استهلاك قراءات Firestore من ~40 وحدة إلى
-                        وحدة واحدة لكل زائر.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={convertingBase64 || !cloudinaryReady}
-                      onClick={handleConvertBase64ToCloudinary}
-                      className="inline-flex items-center gap-2 rounded-lg bg-[#946B3B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#7A5326] disabled:opacity-50 cursor-pointer"
-                    >
-                      <CloudUpload className="h-4 w-4" />
-                      <span>
-                        {convertingBase64
-                          ? base64ConversionProgress || 'جاري التحويل...'
-                          : `تحويل الصور القديمة إلى Cloudinary (${base64Stats.totalBase64Images})`}
-                      </span>
-                    </button>
-                  </div>
-                )}
               </div>
+
+              {productsNotice && (
+                <div className="rounded-xl bg-[#F2F7F4] border border-[#1E6F4E]/25 px-4 py-2.5 text-xs font-semibold text-[#1E6F4E]">
+                  {productsNotice}
+                </div>
+              )}
 
               {showNewProductForm && (
                 <form
@@ -1998,7 +1837,7 @@ export function AdminDashboard({
                     </label>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
                     <label className="block space-y-1">
                       <span className="text-xs font-semibold">وصف القطعة</span>
                       <input
@@ -2012,56 +1851,45 @@ export function AdminDashboard({
                       />
                     </label>
 
-                    <div className="space-y-1">
+                    <div className="space-y-2">
                       <span className="block text-xs font-semibold">
-                        الصورة الرئيسية (رفع إلى Cloudinary أو اختيار جاهز)
+                        الصورة الرئيسية (رابط صورة مباشر https://...)
                       </span>
                       <div className="flex flex-wrap items-center gap-2.5">
-                        <img
-                          src={newProduct.image}
-                          alt="معاينة الصورة"
-                          className="h-12 w-14 rounded-lg object-cover bg-[#ECECE8] border border-black/10 shrink-0"
-                        />
-                        <label className="inline-flex items-center gap-2 h-10 rounded-lg border border-black/20 bg-[#FAF9F7] px-3.5 text-xs font-semibold text-[#141518] hover:bg-black/5 cursor-pointer whitespace-nowrap">
-                          <Upload className="h-4 w-4" />
-                          <span>
-                            {uploadingId === newProductId ? 'جاري الرفع...' : 'رفع صورة من الهاتف'}
-                          </span>
+                        {newProduct.image ? (
+                          <div className="relative shrink-0">
+                            <img
+                              src={newProduct.image}
+                              alt="معاينة الصورة"
+                              className="h-12 w-14 rounded-lg object-cover bg-[#ECECE8] border border-black/10"
+                            />
+                            <button
+                              type="button"
+                              aria-label="إزالة الصورة"
+                              onClick={() => setNewProduct((prev) => ({ ...prev, image: '' }))}
+                              className="absolute -top-1.5 -left-1.5 h-5 w-5 rounded-full bg-[#8A2E2E] text-white flex items-center justify-center shadow"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="h-12 w-14 rounded-lg border border-dashed border-black/20 bg-[#FAF9F7] flex items-center justify-center text-[#64676E] shrink-0">
+                            <ImagePlus className="h-5 w-5" />
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-[180px] relative">
+                          <Link2 className="h-3.5 w-3.5 text-[#64676E] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                           <input
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={async (e) => {
-                              const file = e.target.files?.[0];
-                              e.target.value = '';
-                              if (!file) return;
-                              const url = await uploadImageFile(newProductId, file);
-                              if (url) {
-                                setNewProduct((prev) => ({ ...prev, image: url }));
-                              }
-                            }}
-                          />
-                        </label>
-                        <select
-                          value={
-                            IMAGE_PRESETS.some((p) => p.url === newProduct.image)
-                              ? newProduct.image
-                              : ''
-                          }
-                          onChange={(e) => {
-                            if (e.target.value) {
-                              setNewProduct({ ...newProduct, image: e.target.value });
+                            type="url"
+                            dir="ltr"
+                            value={newProduct.image}
+                            onChange={(e) =>
+                              setNewProduct((prev) => ({ ...prev, image: e.target.value }))
                             }
-                          }}
-                          className="flex-1 min-w-[160px] h-10 rounded-lg border border-black/15 px-2.5 text-xs"
-                        >
-                          <option value="">صورة مرفوعة على Cloudinary</option>
-                          {IMAGE_PRESETS.map((img) => (
-                            <option key={img.url} value={img.url}>
-                              {img.label}
-                            </option>
-                          ))}
-                        </select>
+                            placeholder="https://... رابط الصورة"
+                            className="w-full h-10 rounded-lg border border-black/15 pl-8 pr-2.5 text-xs font-mono-num text-left"
+                          />
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -2070,38 +1898,33 @@ export function AdminDashboard({
                   <div className="space-y-2 pt-1 border-t border-black/8">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-bold text-[#141518]">
-                        صور إضافية للمعرض (galleryImages — اختياري)
+                        صور إضافية للمعرض (اختياري)
                       </span>
-                      <label className="inline-flex items-center gap-1.5 rounded-lg border border-black/15 bg-[#FAF9F7] px-3 py-1.5 text-xs font-semibold text-[#141518] hover:bg-black/5 cursor-pointer">
-                        <ImagePlus className="h-3.5 w-3.5" />
-                        <span>
-                          {uploadingId === `${newProductId}-gallery`
-                            ? 'جاري رفع الصور...'
-                            : 'إضافة صور للمعرض'}
-                        </span>
+                      <div className="flex items-center gap-1.5">
                         <input
-                          type="file"
-                          accept="image/*"
-                          multiple
-                          className="hidden"
-                          onChange={async (e) => {
-                            const files = Array.from(e.target.files || []);
-                            e.target.value = '';
-                            if (!files.length) return;
-                            const uploadedUrls: string[] = [];
-                            for (const f of files.slice(0, 6)) {
-                              const url = await uploadImageFile(`${newProductId}-gallery`, f);
-                              if (url) uploadedUrls.push(url);
-                            }
-                            if (uploadedUrls.length > 0) {
-                              setNewProduct((prev) => ({
-                                ...prev,
-                                galleryImages: [...prev.galleryImages, ...uploadedUrls].slice(0, 10),
-                              }));
-                            }
-                          }}
+                          type="url"
+                          dir="ltr"
+                          value={newGalleryUrlInput}
+                          onChange={(e) => setNewGalleryUrlInput(e.target.value)}
+                          placeholder="https://... رابط صورة إضافية"
+                          className="h-8 w-44 sm:w-56 rounded-lg border border-black/14 px-2.5 text-xs font-mono-num text-left"
                         />
-                      </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const clean = newGalleryUrlInput.trim();
+                            if (!clean) return;
+                            setNewProduct((prev) => ({
+                              ...prev,
+                              galleryImages: [...prev.galleryImages, clean].slice(0, 10),
+                            }));
+                            setNewGalleryUrlInput('');
+                          }}
+                          className="h-8 rounded-lg border border-black/14 bg-white px-2.5 text-xs font-semibold hover:bg-[#F6F6F4]"
+                        >
+                          إضافة رابط
+                        </button>
+                      </div>
                     </div>
 
                     {newProduct.galleryImages.length > 0 && (
@@ -2228,8 +2051,7 @@ export function AdminDashboard({
 
                   <button
                     type="submit"
-                    disabled={uploadingId === newProductId}
-                    className="inline-flex items-center gap-2 rounded-lg bg-[#141518] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#272930] disabled:opacity-60"
+                    className="inline-flex items-center gap-2 rounded-lg bg-[#141518] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#272930]"
                   >
                     <Save className="h-4 w-4" />
                     <span>نشر القطعة في المتجر</span>
@@ -2246,43 +2068,54 @@ export function AdminDashboard({
                       className="rounded-xl bg-white border border-black/8 p-4 sm:p-5 space-y-4"
                     >
                       <div className="flex flex-col lg:flex-row items-start lg:items-center gap-4 lg:gap-5">
-                        <div className="flex items-center gap-3 lg:flex-col lg:items-center lg:gap-1.5 shrink-0">
-                          <img
-                            src={prod.image}
-                            alt={prod.name}
-                            referrerPolicy="no-referrer"
-                            className="h-20 w-24 sm:h-24 sm:w-28 rounded-lg object-cover bg-[#ECECE8]"
-                          />
-                          <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#141518] hover:underline cursor-pointer">
-                            <Upload className="h-3 w-3" />
-                            <span>{uploadingId === prod.id ? 'جاري الرفع...' : 'تغيير الصورة'}</span>
+                        <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-center gap-2.5 lg:gap-2 shrink-0 w-full lg:w-44">
+                          <div className="flex items-center gap-3 lg:flex-col lg:gap-2">
+                            {prod.image ? (
+                              <div className="relative shrink-0">
+                                <img
+                                  src={prod.image}
+                                  alt={prod.name}
+                                  referrerPolicy="no-referrer"
+                                  className="h-20 w-24 sm:h-24 sm:w-28 rounded-lg object-cover bg-[#ECECE8] border border-black/10"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label="إزالة الصورة الرئيسية"
+                                  onClick={() =>
+                                    setLocalProducts((prev) =>
+                                      prev.map((p) => (p.id === prod.id ? { ...p, image: '' } : p))
+                                    )
+                                  }
+                                  className="absolute -top-1.5 -left-1.5 h-5 w-5 rounded-full bg-[#8A2E2E] text-white flex items-center justify-center shadow"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="h-20 w-24 sm:h-24 sm:w-28 rounded-lg border border-dashed border-black/20 bg-[#FAF9F7] flex flex-col items-center justify-center gap-1 text-[#64676E]">
+                                <ImagePlus className="h-5 w-5" />
+                                <span className="text-[10px] font-semibold">بدون صورة</span>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="w-full relative">
+                            <Link2 className="h-3 w-3 text-[#64676E] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
                             <input
-                              type="file"
-                              accept="image/*"
-                              className="hidden"
-                              onChange={async (e) => {
-                                const file = e.target.files?.[0];
-                                e.target.value = '';
-                                if (!file) return;
-                                const url = await uploadImageFile(prod.id, file);
-                                if (url) {
-                                  setLocalProducts((prev) =>
-                                    prev.map((p) => (p.id === prod.id ? { ...p, image: url } : p))
-                                  );
-                                }
-                              }}
+                              type="url"
+                              dir="ltr"
+                              value={prod.image.startsWith('data:image/') ? '' : prod.image}
+                              onChange={(e) =>
+                                setLocalProducts((prev) =>
+                                  prev.map((p) =>
+                                    p.id === prod.id ? { ...p, image: e.target.value } : p
+                                  )
+                                )
+                              }
+                              placeholder="الصق رابط https://..."
+                              className="w-full h-8 rounded-lg border border-black/14 bg-white pl-6 pr-2 text-[11px] font-mono-num text-left"
                             />
-                          </label>
-                          {prod.image.startsWith('data:image/') && (
-                            <span className="text-[10px] font-semibold text-[#946B3B] text-center max-w-[115px] leading-tight">
-                              صورة Base64 قديمة — أعد رفعها أو حوّلها أعلاه
-                            </span>
-                          )}
-                          {prod.image.startsWith('/uploads/') && (
-                            <span className="text-[10px] font-semibold text-[#9B1C1C] text-center max-w-[115px] leading-tight">
-                              أعد رفع الصورة واضغط حفظ
-                            </span>
-                          )}
+                          </div>
                         </div>
 
                         <div className="flex-1 w-full grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
@@ -2361,11 +2194,18 @@ export function AdminDashboard({
                             <button
                               type="button"
                               onClick={() => handleSaveProduct(prod)}
-                              disabled={uploadingId === prod.id}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#141518] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#272930] disabled:opacity-60"
+                              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold text-white transition-colors ${
+                                savedProductId === prod.id
+                                  ? 'bg-[#1E6F4E]'
+                                  : 'bg-[#141518] hover:bg-[#272930]'
+                              }`}
                             >
-                              <Save className="h-3.5 w-3.5" />
-                              <span>حفظ</span>
+                              {savedProductId === prod.id ? (
+                                <Check className="h-3.5 w-3.5" />
+                              ) : (
+                                <Save className="h-3.5 w-3.5" />
+                              )}
+                              <span>{savedProductId === prod.id ? 'تم الحفظ' : 'حفظ'}</span>
                             </button>
                             <button
                               type="button"
@@ -2478,49 +2318,61 @@ export function AdminDashboard({
                             </button>
                           </div>
                         ))}
-                        <label className="inline-flex items-center gap-1 rounded-lg border border-black/14 bg-[#FAF9F7] px-2.5 py-1.5 text-[11px] font-semibold text-[#141518] hover:bg-black/5 cursor-pointer">
-                          <ImagePlus className="h-3.5 w-3.5" />
-                          <span>
-                            {uploadingId === `${prod.id}-gallery`
-                              ? 'جاري الرفع...'
-                              : 'إضافة صور للمعرض'}
-                          </span>
+
+                        <div className="flex items-center gap-1.5">
                           <input
-                            type="file"
-                            accept="image/*"
-                            multiple
-                            className="hidden"
-                            onChange={async (e) => {
-                              const files = Array.from(e.target.files || []);
-                              e.target.value = '';
-                              if (!files.length) return;
-                              const uploaded: string[] = [];
-                              for (const f of files.slice(0, 6)) {
-                                const url = await uploadImageFile(`${prod.id}-gallery`, f);
-                                if (url) uploaded.push(url);
-                              }
-                              if (uploaded.length > 0) {
-                                setLocalProducts((prev) =>
-                                  prev.map((p) =>
-                                    p.id === prod.id
-                                      ? {
-                                          ...p,
-                                          galleryImages: [
-                                            ...(p.galleryImages || []),
-                                            ...uploaded,
-                                          ].slice(0, 10),
-                                        }
-                                      : p
-                                  )
-                                );
-                              }
-                            }}
+                            type="url"
+                            dir="ltr"
+                            value={editGalleryUrlInputs[prod.id] || ''}
+                            onChange={(e) =>
+                              setEditGalleryUrlInputs((prev) => ({
+                                ...prev,
+                                [prod.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="https://... رابط صورة للمعرض"
+                            className="h-8 w-40 sm:w-52 rounded-lg border border-black/14 bg-white px-2.5 text-[11px] font-mono-num text-left"
                           />
-                        </label>
-                        {(prod.galleryImages || []).some((g) => g.startsWith('data:image/')) && (
-                          <span className="text-[11px] font-semibold text-[#946B3B]">
-                            تحتوي على صور Base64 قديمة
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const clean = (editGalleryUrlInputs[prod.id] || '').trim();
+                              if (!clean) return;
+                              setLocalProducts((prev) =>
+                                prev.map((p) =>
+                                  p.id === prod.id
+                                    ? {
+                                        ...p,
+                                        galleryImages: [...(p.galleryImages || []), clean].slice(
+                                          0,
+                                          10
+                                        ),
+                                      }
+                                    : p
+                                )
+                              );
+                              setEditGalleryUrlInputs((prev) => ({ ...prev, [prod.id]: '' }));
+                            }}
+                            className="h-8 rounded-lg border border-black/14 bg-white px-2.5 text-[11px] font-semibold hover:bg-[#F6F6F4]"
+                          >
+                            إضافة رابط
+                          </button>
+                        </div>
+
+                        {(prod.galleryImages || []).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLocalProducts((prev) =>
+                                prev.map((p) =>
+                                  p.id === prod.id ? { ...p, galleryImages: [] } : p
+                                )
+                              )
+                            }
+                            className="h-8 rounded-lg border border-[#C53030]/25 bg-[#FDF2F2] px-2.5 text-[11px] font-semibold text-[#8A2E2E] hover:bg-[#8A2E2E] hover:text-white transition-colors"
+                          >
+                            مسح كل صور المعرض
+                          </button>
                         )}
                       </div>
                     </div>
@@ -3021,160 +2873,56 @@ export function AdminDashboard({
             </div>
           )}
 
-          {activeTab === 'migration' && (
-            <div className="space-y-6">
-              <div className="rounded-2xl bg-white border border-black/10 p-6 space-y-5">
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="space-y-1">
-                    <h2 className="text-xl font-bold flex items-center gap-2">
-                      <Database className="h-5 w-5 text-[#946B3B]" />
-                      <span>ترحيل البيانات من data/store.json إلى Firebase</span>
-                    </h2>
-                    <p className="text-sm text-[#5C5E64]">
-                      يتم جلب نسخة البيانات الأصلية المحفوظة في الخادم عبر رمز مصادقة Firebase Admin SDK،
-                      ثم نسخ جميع المنتجات، الطلبات، المكاتب، 69 ولاية، التعريفات، وقنوات التواصل إلى
-                      Cloud Firestore مع التحقق من عدد السجلات.
-                    </p>
-                  </div>
-
-                  {storeSettings?.migrationCompleted && (
-                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F2F7F4] border border-[#1E6F4E]/25 px-3 py-1.5 text-xs font-semibold text-[#1E6F4E]">
-                      <CheckCircle2 className="h-4 w-4" />
-                      <span>تم الترحيل سابقاً</span>
-                    </span>
-                  )}
-                </div>
-
-                {storeSettings?.migrationCompleted && (
-                  <div className="rounded-xl bg-[#FAF9F7] border border-black/8 p-4 text-xs space-y-1.5">
-                    <p className="font-bold text-[#141518]">
-                      آخر ترحيل مكتمل:{' '}
-                      <span className="font-mono-num" dir="ltr">
-                        {storeSettings.migratedAt || '—'}
-                      </span>
-                    </p>
-                    {storeSettings.migrationCounts && (
-                      <p className="text-[#5C5E64] font-mono-num">
-                        المنتجات: {storeSettings.migrationCounts.products} · الطلبات:{' '}
-                        {storeSettings.migrationCounts.orders} · المكاتب:{' '}
-                        {storeSettings.migrationCounts.offices} · الولايات:{' '}
-                        {storeSettings.migrationCounts.wilayas} · التواصل:{' '}
-                        {storeSettings.migrationCounts.socials}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                <label className="flex items-center gap-2.5 text-sm font-medium text-[#141518] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={migrateImagesToStorage}
-                    onChange={(e) => setMigrateImagesToStorage(e.target.checked)}
-                  />
-                  <span>رفع صور المنتجات الحالية تلقائياً إلى Cloudinary وتحديث روابطها</span>
-                </label>
-
-                {migrationError && (
-                  <div className="rounded-xl bg-[#FDF2F2] border border-[#C53030]/25 px-4 py-3 text-xs font-semibold text-[#9B1C1C]">
-                    {migrationError}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    disabled={migrating}
-                    onClick={handleRunMigration}
-                    className="inline-flex items-center gap-2 rounded-lg bg-[#141518] px-5 py-3 text-xs font-semibold text-white hover:bg-[#272930] disabled:opacity-60 cursor-pointer"
-                  >
-                    <Database className="h-4 w-4" />
-                    <span>
-                      {migrating
-                        ? migrationProgress || 'جاري الترحيل والتحقق من السجلات...'
-                        : 'بدء الترحيل والنسخ إلى Cloud Firestore'}
-                    </span>
-                  </button>
-                  <span className="text-xs text-[#64676E]">
-                    ملاحظة: يظل الملف الأصلي data/store.json والنسخة الاحتياطية data/store.backup.json
-                    محفوظَين بأمان.
-                  </span>
-                </div>
-
-                {migrationReport && (
-                  <div className="space-y-4 pt-4 border-t border-black/8">
-                    <div className="flex items-center gap-2 text-sm font-bold text-[#1E6F4E]">
-                      <CheckCircle2 className="h-5 w-5" />
-                      <span>
-                        اكتمل الترحيل بنجاح — تم رفع {migrationReport.imagesMigrated} صورة إلى
-                        Cloudinary
-                      </span>
-                    </div>
-
-                    <div className="overflow-x-auto border border-black/10 rounded-xl">
-                      <table className="w-full text-xs text-right border-collapse">
-                        <thead className="bg-[#FAF9F7] border-b border-black/10 text-[#64676E]">
-                          <tr>
-                            <th className="py-2.5 px-4 font-semibold">المجموعة (Collection)</th>
-                            <th className="py-2.5 px-4 font-semibold">العدد في store.json</th>
-                            <th className="py-2.5 px-4 font-semibold">العدد المؤكد في Firestore</th>
-                            <th className="py-2.5 px-4 font-semibold">المطابقة</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-black/6 font-mono-num">
-                          {(
-                            [
-                              ['products (القطع)', 'products'],
-                              ['orders (الطلبات)', 'orders'],
-                              ['deliveryOffices (مكاتب التوصيل)', 'offices'],
-                              ['wilayas (الولايات)', 'wilayas'],
-                              ['municipalityOverrides (تخصيص البلديات)', 'municipalityOverrides'],
-                              ['socials (التواصل)', 'socials'],
-                            ] as const
-                          ).map(([label, key]) => {
-                            const src = migrationReport.sourceCounts[key];
-                            const dst = migrationReport.verifiedCounts[key];
-                            const ok = dst >= src;
-                            return (
-                              <tr key={key}>
-                                <td className="py-2.5 px-4 font-sans font-semibold">{label}</td>
-                                <td className="py-2.5 px-4">{src}</td>
-                                <td className="py-2.5 px-4 font-bold">{dst}</td>
-                                <td className="py-2.5 px-4">
-                                  <span
-                                    className={
-                                      ok ? 'text-[#1E6F4E] font-bold' : 'text-[#9B1C1C] font-bold'
-                                    }
-                                  >
-                                    {ok ? 'متطابق ✓' : 'ناقص ✗'}
-                                  </span>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {migrationReport.storageWarnings.length > 0 && (
-                      <div className="rounded-xl bg-[#FDF8F1] border border-[#D2A773] p-4 text-xs space-y-1 text-[#7A5326]">
-                        <p className="font-bold">
-                          تنبيه رفع الصور إلى Cloudinary (تم الإبقاء على الروابط الأصلية للصور
-                          التالية):
-                        </p>
-                        {migrationReport.storageWarnings.map((w, idx) => (
-                          <p key={idx} dir="ltr" className="font-mono-num">
-                            {w}
-                          </p>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
         </div>
       </main>
+
+      {ordersToDeleteConfirm && ordersToDeleteConfirm.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-md rounded-2xl bg-white border border-black/10 p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="h-10 w-10 rounded-full bg-[#FDF2F2] text-[#8A2E2E] flex items-center justify-center shrink-0">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-[#141518]">
+                  {ordersToDeleteConfirm.length === 1
+                    ? `حذف الطلب ${ordersToDeleteConfirm[0].orderNumber}؟`
+                    : `حذف ${ordersToDeleteConfirm.length} طلبات محددة؟`}
+                </h3>
+                <p className="text-xs sm:text-sm text-[#4A4C52] leading-relaxed">
+                  {ordersToDeleteConfirm.length === 1
+                    ? `سيتم حذف طلب الزبون «${ordersToDeleteConfirm[0].customerName}» نهائياً من قاعدة البيانات ولا يمكن التراجع عن ذلك.`
+                    : `سيتم حذف الطلبات المحددة (${ordersToDeleteConfirm.length}) نهائياً من قاعدة البيانات ولا يمكن التراجع عن ذلك.`}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-2">
+              <button
+                type="button"
+                disabled={deletingOrders}
+                onClick={handleConfirmDeleteOrders}
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#8A2E2E] text-white text-xs font-semibold hover:bg-[#722424] disabled:opacity-60 cursor-pointer"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>{deletingOrders ? 'جاري الحذف...' : 'نعم، حذف نهائي'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={deletingOrders}
+                onClick={() => setOrdersToDeleteConfirm(null)}
+                className="min-h-[42px] inline-flex items-center justify-center rounded-lg border border-black/14 bg-white text-[#141518] text-xs font-semibold hover:bg-[#F6F6F4] disabled:opacity-60 cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showExportDeleteConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4">

@@ -321,7 +321,7 @@ async function getCachedEcoTrackWilayas(
   if (wilayasCache && Date.now() < wilayasCache.expiresAt) {
     return wilayasCache.data;
   }
-  const url = `${baseUrl}/api/v1/get/wilayas`;
+  const url = `${baseUrl}/api/v1/get/wilayas?api_token=${encodeURIComponent(token)}`;
   const res = await fetchRawWithTimeout(url, {
     method: 'GET',
     headers: {
@@ -349,7 +349,7 @@ async function getCachedEcoTrackCommunes(
   if (cached && Date.now() < cached.expiresAt) {
     return cached.data;
   }
-  const url = `${baseUrl}/api/v1/get/communes?wilaya_id=${wilayaId}`;
+  const url = `${baseUrl}/api/v1/get/communes?api_token=${encodeURIComponent(token)}&wilaya_id=${wilayaId}`;
   const res = await fetchRawWithTimeout(url, {
     method: 'GET',
     headers: {
@@ -632,7 +632,15 @@ export default async function handler(req: ServerlessRequest, res: ServerRespons
 
     const reference = cleanText(body.reference, 64);
     const customerName = cleanText(body.customerName, 120);
-    const customerPhone = cleanText(body.customerPhone, 32).replace(/[^\d+]/g, '');
+    let customerPhone = cleanText(body.customerPhone, 32).replace(/[^\d]/g, '');
+    if (customerPhone.startsWith('00213')) {
+      customerPhone = `0${customerPhone.slice(5)}`;
+    } else if (customerPhone.startsWith('213') && customerPhone.length >= 12) {
+      customerPhone = `0${customerPhone.slice(3)}`;
+    } else if (/^[567]\d{8}$/.test(customerPhone)) {
+      customerPhone = `0${customerPhone}`;
+    }
+    customerPhone = customerPhone.slice(0, 15);
     const wilayaNum = Math.round(Number(body.wilayaCode));
     const rawCommune = cleanText(body.commune, 100);
     const rawAddress = cleanText(body.address || rawCommune, 250) || rawCommune;
@@ -649,7 +657,7 @@ export default async function handler(req: ServerlessRequest, res: ServerRespons
     const canOpen = body.canOpen ? 1 : 0;
     const remark = cleanText(body.remark || '', 300);
 
-    if (!reference || !customerName || customerPhone.length < 8 || !rawCommune) {
+    if (!reference || !customerName || customerPhone.length < 9 || !rawCommune) {
       sendJson(res, 400, {
         ok: false,
         statusCode: 400,

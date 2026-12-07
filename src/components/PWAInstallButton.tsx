@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, Smartphone, X } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
@@ -7,12 +7,16 @@ interface PWAInstallButtonProps {
 }
 
 export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { isInstallable, isInstalled, isIOS, isInAppBrowser, isInIframe, install } =
+    usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
   if (isInstalled) {
     return null;
   }
+
+  const currentUrl = typeof window !== 'undefined' ? window.location.origin : '';
 
   const handleClick = async () => {
     if (isInstallable) {
@@ -23,6 +27,17 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
       return;
     }
     setShowGuide(true);
+  };
+
+  const handleCopyUrl = async () => {
+    if (!currentUrl || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(currentUrl);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2200);
+    } catch {
+      // Ignore clipboard permission errors
+    }
   };
 
   return (
@@ -64,7 +79,9 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-[#141518]">تثبيت اختصار لوحة الإدارة</h3>
-                  <p className="text-[11px] text-[#64676E]">يفتح مباشرة كتطبيق مستقل بدون شريط المتصفح</p>
+                  <p className="text-[11px] text-[#64676E]">
+                    يفتح مباشرة كتطبيق مستقل بدون شريط المتصفح
+                  </p>
                 </div>
               </div>
               <button
@@ -77,10 +94,52 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
               </button>
             </div>
 
-            {isIOS ? (
+            {isInAppBrowser || isInIframe ? (
+              <div className="rounded-xl bg-[#FDF8F1] border border-[#D2A773] p-3 text-xs text-[#7A5326] space-y-2 leading-relaxed">
+                <p className="font-bold">
+                  {isInAppBrowser
+                    ? 'أنت تفتح الصفحة من متصفح داخلي (مثل واتساب أو فيسبوك/إنستغرام)'
+                    : 'الصفحة مفتوحة داخل نافذة معاينة'}
+                </p>
+                <p>
+                  المتصفح الداخلي لا يظهر زر «تثبيت التطبيق». انسخ الرابط وافتحه مباشرة في متصفح{' '}
+                  <strong>Chrome</strong> الأصلي ثم أضفه للشاشة الرئيسية:
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {currentUrl && (
+                    <a
+                      href={currentUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#141518] text-white px-3 py-1.5 text-[11px] font-semibold"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>فتح في تبويب مستقل</span>
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyUrl()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-black/15 bg-white text-[#141518] px-3 py-1.5 text-[11px] font-semibold cursor-pointer"
+                  >
+                    {copiedUrl ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-[#1E6F4E]" />
+                        <span>تم النسخ</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>نسخ الرابط</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            ) : isIOS ? (
               <ol className="space-y-2 text-xs text-[#3C3E44] leading-relaxed list-decimal pr-4">
                 <li>
-                  افتح صفحة الإدارة في متصفح <strong>Safari</strong> على الآيفون.
+                  افتح رابط لوحة الإدارة في متصفح <strong>Safari</strong> على الآيفون.
                 </li>
                 <li>
                   اضغط على زر <strong>المشاركة (Share)</strong> أسفل الشاشة.
@@ -91,19 +150,40 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
                 </li>
               </ol>
             ) : (
-              <ol className="space-y-2 text-xs text-[#3C3E44] leading-relaxed list-decimal pr-4">
-                <li>
-                  افتح رابط لوحة الإدارة في متصفح <strong>Chrome</strong> على هاتف أندرويد (في تبويب
-                  عادي وليس التصفح الخفي).
-                </li>
-                <li>
-                  اضغط على قائمة المتصفح (<strong>⋮</strong>) أعلى الشاشة.
-                </li>
-                <li>
-                  اختر <strong>تثبيت التطبيق (Install app)</strong> أو{' '}
-                  <strong>الإضافة إلى الشاشة الرئيسية</strong> ليظهر كأيقونة تطبيق على شاشة هاتفك.
-                </li>
-              </ol>
+              <div className="space-y-3">
+                <ol className="space-y-2 text-xs text-[#3C3E44] leading-relaxed list-decimal pr-4">
+                  <li>
+                    تأكد من فتح الرابط مباشرة في متصفح <strong>Chrome</strong> (تبويب عادي وليس
+                    التصفح الخفي، وليس من داخل واتساب أو فيسبوك).
+                  </li>
+                  <li>
+                    اضغط على قائمة المتصفح (<strong>⋮</strong>) أعلى الشاشة.
+                  </li>
+                  <li>
+                    اختر <strong>الإضافة إلى الشاشة الرئيسية</strong> ← ثم <strong>تثبيت</strong>{' '}
+                    أو <strong>إنشاء اختصار</strong> ليظهر كأيقونة مباشرة على شاشة الهاتف.
+                  </li>
+                </ol>
+                {currentUrl && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyUrl()}
+                    className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-black/14 bg-[#FAF9F7] text-[#141518] text-xs font-semibold hover:bg-black/5 cursor-pointer"
+                  >
+                    {copiedUrl ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-[#1E6F4E]" />
+                        <span>تم نسخ رابط لوحة الإدارة</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>نسخ رابط لوحة الإدارة لفتحه في Chrome</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
             )}
 
             <button
