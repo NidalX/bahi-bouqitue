@@ -19,8 +19,15 @@ function findColorStockMap(
   }
   const trimmed = color.trim();
   if (!trimmed) return undefined;
-  const matchedKey = Object.keys(product.colorStocks).find((k) => k.trim() === trimmed);
-  return matchedKey ? product.colorStocks[matchedKey] : undefined;
+  const keys = Object.keys(product.colorStocks);
+  const exactTrim = keys.find((k) => k.trim() === trimmed);
+  if (exactTrim) return product.colorStocks[exactTrim];
+  const collapsed = trimmed.replace(/\s+/g, ' ');
+  const collapsedMatch = keys.find((k) => k.replace(/\s+/g, ' ').trim() === collapsed);
+  if (collapsedMatch) return product.colorStocks[collapsedMatch];
+  const noSpace = trimmed.replace(/\s+/g, '');
+  const noSpaceMatch = keys.find((k) => k.replace(/\s+/g, '') === noSpace);
+  return noSpaceMatch ? product.colorStocks[noSpaceMatch] : undefined;
 }
 
 export function getTotalProductStock(product: Product): number {

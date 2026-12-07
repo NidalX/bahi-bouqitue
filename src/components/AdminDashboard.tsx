@@ -102,10 +102,14 @@ function getColorRowStock(
 ): Record<SizeKey, number> {
   if (!colorStocks) return createEmptySizeStock();
   const trimmed = color.trim();
+  const collapsed = trimmed.replace(/\s+/g, ' ');
+  const noSpace = trimmed.replace(/\s+/g, '');
   const found =
     color in colorStocks
       ? colorStocks[color]
-      : Object.entries(colorStocks).find(([k]) => k.trim() === trimmed)?.[1];
+      : Object.entries(colorStocks).find(([k]) => k.trim() === trimmed)?.[1] ??
+        Object.entries(colorStocks).find(([k]) => k.replace(/\s+/g, ' ').trim() === collapsed)?.[1] ??
+        Object.entries(colorStocks).find(([k]) => k.replace(/\s+/g, '') === noSpace)?.[1];
   return {
     S: Math.max(0, Math.round(Number(found?.S ?? 0))),
     M: Math.max(0, Math.round(Number(found?.M ?? 0))),

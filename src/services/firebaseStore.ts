@@ -565,9 +565,58 @@ export async function createOrderInFirestore(order: Order): Promise<Order> {
 }
 
 const STOCK_DEDUCTED_STATUSES = new Set<OrderStatus>(['delivered']);
+const ORDER_DEDUCTION_STORAGE_PREFIX = 'bahi_order_deductions_v1:';
 
 export function isStockDeductedStatus(status: OrderStatus): boolean {
   return STOCK_DEDUCTED_STATUSES.has(status);
+}
+
+function findColorStockKey(
+  colorStocks: Record<string, Record<'S' | 'M' | 'L' | 'XL' | 'XXL', number>>,
+  rawColor?: string
+): string | undefined {
+  const keys = Object.keys(colorStocks);
+  if (keys.length === 0) return undefined;
+  const text = String(rawColor || '');
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return keys.length === 1 ? keys[0] : undefined;
+  }
+  if (text in colorStocks) return text;
+  const exactTrim = keys.find((k) => k.trim() === trimmed);
+  if (exactTrim) return exactTrim;
+  const collapsed = trimmed.replace(/\s+/g, ' ');
+  const collapsedMatch = keys.find((k) => k.replace(/\s+/g, ' ').trim() === collapsed);
+  if (collapsedMatch) return collapsedMatch;
+  const noSpace = trimmed.replace(/\s+/g, '');
+  return keys.find((k) => k.replace(/\s+/g, '') === noSpace);
+}
+
+function readStoredOrderDeductions(orderId: string): Record<string, number> | null {
+  try {
+    const raw = localStorage.getItem(`${ORDER_DEDUCTION_STORAGE_PREFIX}${orderId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredOrderDeductions(orderId: string, map: Record<string, number>): void {
+  try {
+    localStorage.setItem(`${ORDER_DEDUCTION_STORAGE_PREFIX}${orderId}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearStoredOrderDeductions(orderId: string): void {
+  try {
+    localStorage.removeItem(`${ORDER_DEDUCTION_STORAGE_PREFIX}${orderId}`);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export async function updateOrderStatusInFirestore(
@@ -577,6 +626,8 @@ export async function updateOrderStatusInFirestore(
   const safeOrderId = sanitizeId(orderId);
   const path = `orders/${safeOrderId}`;
   let stockDelta: 'deducted' | 'restored' | 'unchanged' = 'unchanged';
+  let recordedDeductions: Record<string, number> | null = null;
+  let shouldClearDeductions = false;
 
   try {
     await runTransaction(db, async (tx) => {
@@ -658,34 +709,65 @@ export async function updateOrderStatusInFirestore(
           });
         }
 
-        for (const item of items) {
+        const storedDeductions = direction === 1 ? readStoredOrderDeductions(safeOrderId) : null;
+        const nextDeductions: Record<string, number> = {};
+
+        items.forEach((item, idx) => {
           const pid = sanitizeId(item.productId);
           const entry = stockMapByProd.get(pid);
-          if (!entry) continue;
-          if (!['S', 'M', 'L', 'XL', 'XXL'].includes(item.size)) continue;
-          const qty = Math.max(0, Math.round(Number(item.quantity || 0)));
-          if (qty === 0) continue;
+          if (!entry) return;
+          if (!['S', 'M', 'L', 'XL', 'XXL'].includes(item.size)) return;
+          const requestedQty = Math.max(0, Math.round(Number(item.quantity || 0)));
+          if (requestedQty === 0) return;
 
-          const current = entry.stock[item.size];
-          entry.stock[item.size] = Math.max(0, Math.min(100000, current + direction * qty));
-          entry.changed = true;
+          const itemKey = `${idx}:${pid}:${item.size}:${String(item.color || '').trim()}`;
+          const matchedKey = entry.colorStocks
+            ? findColorStockKey(entry.colorStocks, item.color)
+            : undefined;
 
-          if (entry.colorStocks && item.color) {
-            const rawColor = String(item.color);
-            const trimmedColor = rawColor.trim();
-            const matchedKey =
-              rawColor in entry.colorStocks
-                ? rawColor
-                : Object.keys(entry.colorStocks).find((k) => k.trim() === trimmedColor);
-            if (matchedKey) {
+          if (direction === -1) {
+            if (entry.colorStocks && matchedKey) {
+              const currClr = entry.colorStocks[matchedKey][item.size] ?? 0;
+              const actualDeducted = Math.min(currClr, requestedQty);
+              entry.colorStocks[matchedKey][item.size] = Math.max(0, currClr - actualDeducted);
+              entry.colorStocksChanged = true;
+              entry.changed = true;
+              nextDeductions[itemKey] = actualDeducted;
+            } else {
+              const current = entry.stock[item.size];
+              const actualDeducted = Math.min(current, requestedQty);
+              entry.stock[item.size] = Math.max(0, current - actualDeducted);
+              entry.changed = true;
+              nextDeductions[itemKey] = actualDeducted;
+            }
+          } else {
+            const hasSavedAmount =
+              storedDeductions !== null &&
+              Object.prototype.hasOwnProperty.call(storedDeductions, itemKey);
+            const restoreQty = hasSavedAmount
+              ? Math.max(0, Math.round(Number(storedDeductions![itemKey] ?? 0)))
+              : requestedQty;
+
+            if (entry.colorStocks && matchedKey) {
               const currClr = entry.colorStocks[matchedKey][item.size] ?? 0;
               entry.colorStocks[matchedKey][item.size] = Math.max(
                 0,
-                Math.min(100000, currClr + direction * qty)
+                Math.min(100000, currClr + restoreQty)
               );
               entry.colorStocksChanged = true;
+              entry.changed = true;
+            } else {
+              const current = entry.stock[item.size];
+              entry.stock[item.size] = Math.max(0, Math.min(100000, current + restoreQty));
+              entry.changed = true;
             }
           }
+        });
+
+        if (direction === -1) {
+          recordedDeductions = nextDeductions;
+        } else {
+          shouldClearDeductions = true;
         }
 
         for (const entry of stockMapByProd.values()) {
@@ -699,13 +781,13 @@ export async function updateOrderStatusInFirestore(
                 : [];
               const keysToSum =
                 rawColors.length > 0
-                  ? rawColors
-                      .map((c) =>
-                        c in entry.colorStocks!
-                          ? c
-                          : Object.keys(entry.colorStocks!).find((k) => k.trim() === c)
+                  ? Array.from(
+                      new Set(
+                        rawColors
+                          .map((c) => findColorStockKey(entry.colorStocks!, c))
+                          .filter((k): k is string => Boolean(k))
                       )
-                      .filter((k): k is string => Boolean(k))
+                    )
                   : Object.keys(entry.colorStocks);
 
               if (keysToSum.length > 0) {
@@ -741,6 +823,12 @@ export async function updateOrderStatusInFirestore(
         updatedAt: nowIso,
       });
     });
+
+    if (recordedDeductions) {
+      writeStoredOrderDeductions(safeOrderId, recordedDeductions);
+    } else if (shouldClearDeductions) {
+      clearStoredOrderDeductions(safeOrderId);
+    }
 
     return { stockDelta };
   } catch (err) {
