@@ -184,8 +184,6 @@ export function AdminDashboard({
   );
   const [wilayaSearch, setWilayaSearch] = useState('');
   const [regionFilter, setRegionFilter] = useState<WilayaRegion | 'all'>('all');
-  const [bulkHome, setBulkHome] = useState('700');
-  const [bulkDesk, setBulkDesk] = useState('450');
   const [newOfficeName, setNewOfficeName] = useState('');
 
   // Municipality manager state
@@ -1003,6 +1001,22 @@ export function AdminDashboard({
     });
   }, [localWilayas, wilayaSearch, regionFilter]);
 
+  const defaultRatesByCode = useMemo(() => {
+    const map = new Map<string, { homePrice: number; deskPrice: number }>();
+    for (const w of wilayas) {
+      const firstRate = Object.values(w.rates || {}).find(
+        (r) => (r?.homePrice ?? 0) > 0 || (r?.deskPrice ?? 0) > 0
+      );
+      if (firstRate) {
+        map.set(w.code, {
+          homePrice: firstRate.homePrice > 0 ? firstRate.homePrice : 700,
+          deskPrice: firstRate.deskPrice > 0 ? firstRate.deskPrice : 450,
+        });
+      }
+    }
+    return map;
+  }, [wilayas]);
+
   const handleWilayaRateEdit = (
     wilayaCode: string,
     field: 'homePrice' | 'deskPrice',
@@ -1027,17 +1041,32 @@ export function AdminDashboard({
     );
   };
 
-  const handleBulkApplyRates = () => {
-    const h = Math.max(0, Math.round(Number(bulkHome) || 0));
-    const d = Math.max(0, Math.round(Number(bulkDesk) || 0));
+  const handleWilayaDeliveryMode = (
+    wilayaCode: string,
+    mode: 'both' | 'home_only' | 'desk_only' | 'none'
+  ) => {
     setLocalWilayas((prev) =>
       prev.map((w) => {
-        if (regionFilter !== 'all' && w.region !== regionFilter) return w;
+        if (w.code !== wilayaCode) return w;
+        const current = w.rates[selectedOfficeId] || { homePrice: 0, deskPrice: 0 };
+        const fallback = defaultRatesByCode.get(w.code) || { homePrice: 700, deskPrice: 450 };
+        const restoredHome = current.homePrice > 0 ? current.homePrice : fallback.homePrice;
+        const restoredDesk = current.deskPrice > 0 ? current.deskPrice : fallback.deskPrice;
+
+        const nextRate =
+          mode === 'none'
+            ? { homePrice: 0, deskPrice: 0 }
+            : mode === 'home_only'
+              ? { homePrice: restoredHome, deskPrice: 0 }
+              : mode === 'desk_only'
+                ? { homePrice: 0, deskPrice: restoredDesk }
+                : { homePrice: restoredHome, deskPrice: restoredDesk };
+
         return {
           ...w,
           rates: {
             ...w.rates,
-            [selectedOfficeId]: { homePrice: h, deskPrice: d },
+            [selectedOfficeId]: nextRate,
           },
         };
       })
@@ -2543,7 +2572,7 @@ export function AdminDashboard({
                     أسعار التوصيل لكل 69 ولاية، جميع البلديات، ومكاتب التوصيل
                   </h2>
                   <p className="text-sm text-[#5C5E64]">
-                    اختر مكتب التوصيل، عدّل الأسعار ولاية بولاية أو جماعياً، وأضف تعريفات خاصة بالبلديات.
+                    اختر مكتب التوصيل، عدّل الأسعار ونمط التوصيل ولاية بولاية، وأضف تعريفات خاصة بالبلديات.
                   </p>
                 </div>
                 <button
@@ -2676,44 +2705,14 @@ export function AdminDashboard({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-end gap-3 rounded-lg bg-[#FAF9F7] border border-black/8 p-3.5">
-                  <span className="text-xs font-semibold text-[#4A4C52] w-full sm:w-auto">
-                    تطبيق سعر موحد على المجموعة الظاهرة:
-                  </span>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-[#64676E]">سعر المنزل (د.ج)</span>
-                    <input
-                      type="number"
-                      value={bulkHome}
-                      onChange={(e) => setBulkHome(e.target.value)}
-                      className="h-9 w-24 sm:w-28 rounded-md border border-black/14 bg-white px-2 text-xs font-mono-num"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-[#64676E]">سعر المكتب (د.ج)</span>
-                    <input
-                      type="number"
-                      value={bulkDesk}
-                      onChange={(e) => setBulkDesk(e.target.value)}
-                      className="h-9 w-24 sm:w-28 rounded-md border border-black/14 bg-white px-2 text-xs font-mono-num"
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleBulkApplyRates}
-                    className="h-9 rounded-md bg-[#141518] px-4 text-xs font-semibold text-white hover:bg-[#272930]"
-                  >
-                    تطبيق على {REGION_LABELS[regionFilter]}
-                  </button>
-                </div>
-
-                <div className="max-h-[420px] overflow-auto border border-black/8 rounded-lg">
+                <div className="max-h-[460px] overflow-auto border border-black/8 rounded-lg">
                   <table className="w-full text-xs text-right border-collapse">
-                    <thead className="sticky top-0 bg-[#FAF9F7] border-b border-black/10 text-[#64676E]">
+                    <thead className="sticky top-0 z-10 bg-[#FAF9F7] border-b border-black/10 text-[#64676E]">
                       <tr>
                         <th className="py-2.5 px-3 font-semibold">الرمز</th>
                         <th className="py-2.5 px-3 font-semibold">الولاية</th>
                         <th className="py-2.5 px-3 font-semibold">عدد البلديات</th>
+                        <th className="py-2.5 px-3 font-semibold">نمط التوصيل المتاح</th>
                         <th className="py-2.5 px-3 font-semibold">التوصيل للمنزل (د.ج)</th>
                         <th className="py-2.5 px-3 font-semibold">التوصيل للمكتب (د.ج)</th>
                       </tr>
@@ -2721,35 +2720,122 @@ export function AdminDashboard({
                     <tbody className="divide-y divide-black/6 tabular-nums">
                       {filteredWilayas.map((w) => {
                         const r = w.rates[selectedOfficeId] || { homePrice: 700, deskPrice: 450 };
+                        const hasHome = (r.homePrice ?? 0) > 0;
+                        const hasDesk = (r.deskPrice ?? 0) > 0;
+                        const currentMode: 'both' | 'home_only' | 'desk_only' | 'none' =
+                          hasHome && hasDesk
+                            ? 'both'
+                            : hasHome
+                              ? 'home_only'
+                              : hasDesk
+                                ? 'desk_only'
+                                : 'none';
                         return (
-                          <tr key={w.code} className="hover:bg-[#FAF9F7]">
+                          <tr
+                            key={w.code}
+                            className={
+                              currentMode === 'none'
+                                ? 'bg-[#FDF2F2]/40 hover:bg-[#FDF2F2]/70'
+                                : 'hover:bg-[#FAF9F7]'
+                            }
+                          >
                             <td className="py-2 px-3 font-mono-num font-bold">{w.code}</td>
-                            <td className="py-2 px-3 font-semibold">
+                            <td className="py-2 px-3 font-semibold whitespace-nowrap">
                               {w.nameAr}{' '}
                               <span className="text-[#64676E] font-normal">({w.nameFr})</span>
                             </td>
                             <td className="py-2 px-3 text-[#64676E]">{w.municipalities.length}</td>
                             <td className="py-2 px-3">
-                              <input
-                                type="number"
-                                min={0}
-                                value={r.homePrice}
-                                onChange={(e) =>
-                                  handleWilayaRateEdit(w.code, 'homePrice', Number(e.target.value))
-                                }
-                                className="h-8 w-28 rounded-md border border-black/15 bg-white px-2 font-mono-num"
-                              />
+                              <div className="inline-flex flex-wrap items-center gap-1 min-w-[235px]">
+                                <button
+                                  type="button"
+                                  onClick={() => handleWilayaDeliveryMode(w.code, 'both')}
+                                  className={`rounded px-2 py-1 text-[11px] font-semibold border transition-colors ${
+                                    currentMode === 'both'
+                                      ? 'bg-[#141518] text-white border-[#141518]'
+                                      : 'bg-white text-[#4A4C52] border-black/14 hover:bg-black/5'
+                                  }`}
+                                >
+                                  منزل+مكتب
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleWilayaDeliveryMode(w.code, 'home_only')}
+                                  className={`rounded px-2 py-1 text-[11px] font-semibold border transition-colors ${
+                                    currentMode === 'home_only'
+                                      ? 'bg-[#141518] text-white border-[#141518]'
+                                      : 'bg-white text-[#4A4C52] border-black/14 hover:bg-black/5'
+                                  }`}
+                                >
+                                  منزل فقط
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleWilayaDeliveryMode(w.code, 'desk_only')}
+                                  className={`rounded px-2 py-1 text-[11px] font-semibold border transition-colors ${
+                                    currentMode === 'desk_only'
+                                      ? 'bg-[#141518] text-white border-[#141518]'
+                                      : 'bg-white text-[#4A4C52] border-black/14 hover:bg-black/5'
+                                  }`}
+                                >
+                                  مكتب فقط
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleWilayaDeliveryMode(w.code, 'none')}
+                                  className={`rounded px-2 py-1 text-[11px] font-semibold border transition-colors ${
+                                    currentMode === 'none'
+                                      ? 'bg-[#8A2E2E] text-white border-[#8A2E2E]'
+                                      : 'bg-[#FDF2F2] text-[#9B1C1C] border-[#C53030]/25 hover:bg-[#8A2E2E] hover:text-white'
+                                  }`}
+                                >
+                                  بدون توصيل
+                                </button>
+                              </div>
                             </td>
                             <td className="py-2 px-3">
-                              <input
-                                type="number"
-                                min={0}
-                                value={r.deskPrice}
-                                onChange={(e) =>
-                                  handleWilayaRateEdit(w.code, 'deskPrice', Number(e.target.value))
-                                }
-                                className="h-8 w-28 rounded-md border border-black/15 bg-white px-2 font-mono-num"
-                              />
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={r.homePrice}
+                                  onChange={(e) =>
+                                    handleWilayaRateEdit(w.code, 'homePrice', Number(e.target.value))
+                                  }
+                                  className={`h-8 w-24 rounded-md border px-2 font-mono-num ${
+                                    hasHome
+                                      ? 'border-black/15 bg-white text-[#141518]'
+                                      : 'border-black/10 bg-[#F2F2EE] text-[#888A90]'
+                                  }`}
+                                />
+                                {!hasHome && (
+                                  <span className="text-[10px] font-semibold text-[#9B1C1C] whitespace-nowrap">
+                                    معطّل
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2 px-3">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={r.deskPrice}
+                                  onChange={(e) =>
+                                    handleWilayaRateEdit(w.code, 'deskPrice', Number(e.target.value))
+                                  }
+                                  className={`h-8 w-24 rounded-md border px-2 font-mono-num ${
+                                    hasDesk
+                                      ? 'border-black/15 bg-white text-[#141518]'
+                                      : 'border-black/10 bg-[#F2F2EE] text-[#888A90]'
+                                  }`}
+                                />
+                                {!hasDesk && (
+                                  <span className="text-[10px] font-semibold text-[#9B1C1C] whitespace-nowrap">
+                                    معطّل
+                                  </span>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );

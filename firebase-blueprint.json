@@ -1,0 +1,374 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized store administrator record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["uid", "email", "role"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Store menswear item with sizes, optional colors, and inventory counts.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "price": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "galleryImages": {
+          "type": "array"
+        },
+        "colors": {
+          "type": "array"
+        },
+        "colorStocks": {
+          "type": "object"
+        },
+        "stock": {
+          "type": "object"
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "featured": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["id", "name", "category", "price", "description", "image", "stock"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order placed from the storefront and managed by store admins.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "customerPhone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "wilayaCode": {
+          "type": "string",
+          "maxLength": 4
+        },
+        "wilayaName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "municipality": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "officeId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "officeName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "deliveryType": {
+          "type": "string",
+          "enum": ["home", "desk"]
+        },
+        "addressNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "items": {
+          "type": "array"
+        },
+        "subtotal": {
+          "type": "number"
+        },
+        "deliveryFee": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "confirmed", "shipping", "delivered", "rejected", "cancelled"]
+        },
+        "ecotrackTracking": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "ecotrackStatus": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "ecotrackSentAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id",
+        "orderNumber",
+        "createdAt",
+        "customerName",
+        "customerPhone",
+        "wilayaCode",
+        "wilayaName",
+        "municipality",
+        "officeId",
+        "officeName",
+        "deliveryType",
+        "addressNote",
+        "items",
+        "subtotal",
+        "deliveryFee",
+        "total",
+        "status"
+      ]
+    },
+    "DeliveryOffice": {
+      "title": "DeliveryOffice",
+      "description": "Courier/delivery partner office configuration.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        }
+      },
+      "required": ["id", "name", "active", "note"]
+    },
+    "Wilaya": {
+      "title": "Wilaya",
+      "description": "Wilaya delivery zones, municipalities, and office tariffs.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "maxLength": 4,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nameAr": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "nameFr": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "region": {
+          "type": "string",
+          "enum": ["north", "highlands", "south", "far_south"]
+        },
+        "municipalities": {
+          "type": "array"
+        },
+        "rates": {
+          "type": "object"
+        }
+      },
+      "required": ["code", "nameAr", "nameFr", "region", "municipalities", "rates"]
+    },
+    "MunicipalityOverride": {
+      "title": "MunicipalityOverride",
+      "description": "Municipality-specific delivery fee overrides.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "wilayaCode": {
+          "type": "string",
+          "maxLength": 4
+        },
+        "municipalityName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "officeId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "homePrice": {
+          "type": "number"
+        },
+        "deskPrice": {
+          "type": "number"
+        }
+      },
+      "required": ["id", "wilayaCode", "municipalityName", "officeId", "homePrice", "deskPrice"]
+    },
+    "SocialChannel": {
+      "title": "SocialChannel",
+      "description": "Public storefront contact and social media link.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["instagram", "whatsapp", "phone", "facebook", "tiktok", "telegram", "email", "address"]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "active": {
+          "type": "boolean"
+        }
+      },
+      "required": ["id", "platform", "label", "value", "url", "active"]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Storefront metadata, migration flags, and compact delivery/socials catalog bundles.",
+      "type": "object",
+      "properties": {
+        "storeName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "migrationCompleted": {
+          "type": "boolean"
+        },
+        "migratedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "cloudinaryCloudName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "cloudinaryUploadPreset": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "deliveryCatalog": {
+          "type": "object"
+        },
+        "socialsCatalog": {
+          "type": "array"
+        },
+        "migrationCounts": {
+          "type": "object"
+        }
+      }
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized admin accounts keyed by Firebase Auth UID."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Store products; published items are publicly readable, admins manage all products."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders; anyone can create a validated 'new' order, only admins can read/update/delete orders."
+    },
+    "/deliveryOffices/{officeId}": {
+      "schema": { "$ref": "#/entities/DeliveryOffice" },
+      "description": "Delivery partners; active offices are publicly readable, admins manage all offices."
+    },
+    "/wilayas/{wilayaCode}": {
+      "schema": { "$ref": "#/entities/Wilaya" },
+      "description": "Wilaya delivery tariffs; publicly readable, admins manage rates."
+    },
+    "/municipalityOverrides/{overrideId}": {
+      "schema": { "$ref": "#/entities/MunicipalityOverride" },
+      "description": "Municipality tariff overrides; publicly readable, admins manage overrides."
+    },
+    "/socials/{socialId}": {
+      "schema": { "$ref": "#/entities/SocialChannel" },
+      "description": "Store contact channels; active channels are publicly readable, admins manage all channels."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Store configuration and compact delivery/socials catalog bundles; publicly readable, admin writable."
+    }
+  }
+}
