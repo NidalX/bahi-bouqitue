@@ -92,6 +92,44 @@ const COLOR_PRESETS = [
   'عنابي',
 ];
 
+function createEmptySizeStock(): Record<SizeKey, number> {
+  return { S: 0, M: 0, L: 0, XL: 0, XXL: 0 };
+}
+
+function getColorRowStock(
+  colorStocks: Record<string, Record<SizeKey, number>> | undefined,
+  color: string
+): Record<SizeKey, number> {
+  if (!colorStocks) return createEmptySizeStock();
+  const trimmed = color.trim();
+  const found =
+    color in colorStocks
+      ? colorStocks[color]
+      : Object.entries(colorStocks).find(([k]) => k.trim() === trimmed)?.[1];
+  return {
+    S: Math.max(0, Math.round(Number(found?.S ?? 0))),
+    M: Math.max(0, Math.round(Number(found?.M ?? 0))),
+    L: Math.max(0, Math.round(Number(found?.L ?? 0))),
+    XL: Math.max(0, Math.round(Number(found?.XL ?? 0))),
+    XXL: Math.max(0, Math.round(Number(found?.XXL ?? 0))),
+  };
+}
+
+function sumColorStocksMap(
+  colors: string[],
+  colorStocks?: Record<string, Record<SizeKey, number>>
+): Record<SizeKey, number> {
+  const total = createEmptySizeStock();
+  if (!colorStocks) return total;
+  for (const clr of colors) {
+    const row = getColorRowStock(colorStocks, clr);
+    for (const s of SIZES) {
+      total[s] += row[s];
+    }
+  }
+  return total;
+}
+
 export function AdminDashboard({
   products,
   offices,
@@ -161,6 +199,7 @@ export function AdminDashboard({
     image: '',
     galleryImages: [] as string[],
     colors: [] as string[],
+    colorStocks: {} as Record<string, Record<SizeKey, number>>,
     stock: { S: 5, M: 8, L: 8, XL: 4, XXL: 3 } as Record<SizeKey, number>,
     published: true,
   });
@@ -863,26 +902,97 @@ export function AdminDashboard({
     }
   };
 
-  // Color helpers
+  // Color & Size helpers
   const toggleNewProductColor = (color: string) => {
     const clean = color.trim();
     if (!clean) return;
-    setNewProduct((prev) => ({
-      ...prev,
-      colors: prev.colors.includes(clean)
-        ? prev.colors.filter((c) => c !== clean)
-        : [...prev.colors, clean],
-    }));
+    setNewProduct((prev) => {
+      const exists = prev.colors.includes(clean);
+      if (exists) {
+        const nextColors = prev.colors.filter((c) => c !== clean);
+        const nextColorStocks = { ...prev.colorStocks };
+        delete nextColorStocks[clean];
+        if (nextColors.length === 0) {
+          return {
+            ...prev,
+            colors: [],
+            colorStocks: {},
+          };
+        }
+        return {
+          ...prev,
+          colors: nextColors,
+          colorStocks: nextColorStocks,
+          stock: sumColorStocksMap(nextColors, nextColorStocks),
+        };
+      }
+
+      const nextColors = [...prev.colors, clean];
+      const nextColorStocks = { ...prev.colorStocks };
+      nextColorStocks[clean] =
+        prev.colors.length === 0
+          ? {
+              S: Math.max(0, Math.round(prev.stock.S ?? 0)),
+              M: Math.max(0, Math.round(prev.stock.M ?? 0)),
+              L: Math.max(0, Math.round(prev.stock.L ?? 0)),
+              XL: Math.max(0, Math.round(prev.stock.XL ?? 0)),
+              XXL: Math.max(0, Math.round(prev.stock.XXL ?? 0)),
+            }
+          : createEmptySizeStock();
+
+      return {
+        ...prev,
+        colors: nextColors,
+        colorStocks: nextColorStocks,
+        stock: sumColorStocksMap(nextColors, nextColorStocks),
+      };
+    });
   };
 
   const addCustomNewColor = () => {
     const clean = newColorInput.trim();
     if (!clean) return;
-    setNewProduct((prev) => ({
-      ...prev,
-      colors: prev.colors.includes(clean) ? prev.colors : [...prev.colors, clean],
-    }));
+    setNewProduct((prev) => {
+      if (prev.colors.includes(clean)) return prev;
+      const nextColors = [...prev.colors, clean];
+      const nextColorStocks = { ...prev.colorStocks };
+      nextColorStocks[clean] =
+        prev.colors.length === 0
+          ? {
+              S: Math.max(0, Math.round(prev.stock.S ?? 0)),
+              M: Math.max(0, Math.round(prev.stock.M ?? 0)),
+              L: Math.max(0, Math.round(prev.stock.L ?? 0)),
+              XL: Math.max(0, Math.round(prev.stock.XL ?? 0)),
+              XXL: Math.max(0, Math.round(prev.stock.XXL ?? 0)),
+            }
+          : createEmptySizeStock();
+      return {
+        ...prev,
+        colors: nextColors,
+        colorStocks: nextColorStocks,
+        stock: sumColorStocksMap(nextColors, nextColorStocks),
+      };
+    });
     setNewColorInput('');
+  };
+
+  const updateNewProductColorSizeStock = (color: string, size: SizeKey, value: number) => {
+    const qty = Math.max(0, Math.round(Number(value) || 0));
+    setNewProduct((prev) => {
+      const nextColorStocks: Record<string, Record<SizeKey, number>> = {};
+      for (const clr of prev.colors) {
+        nextColorStocks[clr] = getColorRowStock(prev.colorStocks, clr);
+      }
+      nextColorStocks[color] = {
+        ...(nextColorStocks[color] || createEmptySizeStock()),
+        [size]: qty,
+      };
+      return {
+        ...prev,
+        colorStocks: nextColorStocks,
+        stock: sumColorStocksMap(prev.colors, nextColorStocks),
+      };
+    });
   };
 
   const toggleExistingProductColor = (productId: string, color: string) => {
@@ -892,11 +1002,45 @@ export function AdminDashboard({
       prev.map((p) => {
         if (p.id !== productId) return p;
         const current = p.colors || [];
+        const hasPerColor = Boolean(p.colorStocks && Object.keys(p.colorStocks).length > 0);
+        const exists = current.includes(clean);
+
+        if (exists) {
+          const nextColors = current.filter((c) => c !== clean);
+          if (!hasPerColor) {
+            return { ...p, colors: nextColors };
+          }
+          const nextColorStocks: Record<string, Record<SizeKey, number>> = {};
+          for (const clr of nextColors) {
+            nextColorStocks[clr] = getColorRowStock(p.colorStocks, clr);
+          }
+          if (nextColors.length === 0) {
+            const copy = { ...p, colors: [] };
+            delete copy.colorStocks;
+            return copy;
+          }
+          return {
+            ...p,
+            colors: nextColors,
+            colorStocks: nextColorStocks,
+            stock: sumColorStocksMap(nextColors, nextColorStocks),
+          };
+        }
+
+        const nextColors = [...current, clean];
+        if (!hasPerColor) {
+          return { ...p, colors: nextColors };
+        }
+        const nextColorStocks: Record<string, Record<SizeKey, number>> = {};
+        for (const clr of current) {
+          nextColorStocks[clr] = getColorRowStock(p.colorStocks, clr);
+        }
+        nextColorStocks[clean] = createEmptySizeStock();
         return {
           ...p,
-          colors: current.includes(clean)
-            ? current.filter((c) => c !== clean)
-            : [...current, clean],
+          colors: nextColors,
+          colorStocks: nextColorStocks,
+          stock: sumColorStocksMap(nextColors, nextColorStocks),
         };
       })
     );
@@ -910,16 +1054,128 @@ export function AdminDashboard({
         if (p.id !== productId) return p;
         const current = p.colors || [];
         if (current.includes(clean)) return p;
-        return { ...p, colors: [...current, clean] };
+        const nextColors = [...current, clean];
+        const hasPerColor = Boolean(p.colorStocks && Object.keys(p.colorStocks).length > 0);
+        if (!hasPerColor) {
+          return { ...p, colors: nextColors };
+        }
+        const nextColorStocks: Record<string, Record<SizeKey, number>> = {};
+        for (const clr of current) {
+          nextColorStocks[clr] = getColorRowStock(p.colorStocks, clr);
+        }
+        nextColorStocks[clean] = createEmptySizeStock();
+        return {
+          ...p,
+          colors: nextColors,
+          colorStocks: nextColorStocks,
+          stock: sumColorStocksMap(nextColors, nextColorStocks),
+        };
       })
     );
     setEditColorInputs((prev) => ({ ...prev, [productId]: '' }));
+  };
+
+  const enableExistingProductColorStocks = (productId: string) => {
+    setLocalProducts((prev) =>
+      prev.map((p) => {
+        if (p.id !== productId) return p;
+        const prodColors = (p.colors || []).map((c) => c.trim()).filter(Boolean);
+        if (prodColors.length === 0) return p;
+        const nextColorStocks: Record<string, Record<SizeKey, number>> = {};
+        prodColors.forEach((clr, idx) => {
+          if (p.colorStocks && (clr in p.colorStocks || Object.keys(p.colorStocks).some((k) => k.trim() === clr))) {
+            nextColorStocks[clr] = getColorRowStock(p.colorStocks, clr);
+          } else if (idx === 0) {
+            nextColorStocks[clr] = {
+              S: Math.max(0, Math.round(p.stock?.S ?? 0)),
+              M: Math.max(0, Math.round(p.stock?.M ?? 0)),
+              L: Math.max(0, Math.round(p.stock?.L ?? 0)),
+              XL: Math.max(0, Math.round(p.stock?.XL ?? 0)),
+              XXL: Math.max(0, Math.round(p.stock?.XXL ?? 0)),
+            };
+          } else {
+            nextColorStocks[clr] = createEmptySizeStock();
+          }
+        });
+        return {
+          ...p,
+          colors: prodColors,
+          colorStocks: nextColorStocks,
+          stock: sumColorStocksMap(prodColors, nextColorStocks),
+        };
+      })
+    );
+  };
+
+  const disableExistingProductColorStocks = (productId: string) => {
+    setLocalProducts((prev) =>
+      prev.map((p) => {
+        if (p.id !== productId) return p;
+        const prodColors = (p.colors || []).map((c) => c.trim()).filter(Boolean);
+        const mergedStock =
+          prodColors.length > 0 && p.colorStocks
+            ? sumColorStocksMap(prodColors, p.colorStocks)
+            : p.stock;
+        const copy: Product = {
+          ...p,
+          stock: mergedStock,
+        };
+        delete copy.colorStocks;
+        return copy;
+      })
+    );
+  };
+
+  const updateExistingProductColorSizeStock = (
+    productId: string,
+    color: string,
+    size: SizeKey,
+    value: number
+  ) => {
+    const qty = Math.max(0, Math.round(Number(value) || 0));
+    setLocalProducts((prev) =>
+      prev.map((p) => {
+        if (p.id !== productId) return p;
+        const prodColors = (p.colors || []).map((c) => c.trim()).filter(Boolean);
+        const nextColorStocks: Record<string, Record<SizeKey, number>> = {};
+        for (const clr of prodColors) {
+          nextColorStocks[clr] = getColorRowStock(p.colorStocks, clr);
+        }
+        nextColorStocks[color] = {
+          ...(nextColorStocks[color] || createEmptySizeStock()),
+          [size]: qty,
+        };
+        return {
+          ...p,
+          colors: prodColors,
+          colorStocks: nextColorStocks,
+          stock: sumColorStocksMap(prodColors, nextColorStocks),
+        };
+      })
+    );
   };
 
   // Products handlers
   const handleCreateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const hasColorStocks = newProduct.colors.length > 0;
+      const syncedColorStocks: Record<string, Record<SizeKey, number>> = {};
+      if (hasColorStocks) {
+        for (const clr of newProduct.colors) {
+          syncedColorStocks[clr] = getColorRowStock(newProduct.colorStocks, clr);
+        }
+      }
+      const syncedStock = hasColorStocks
+        ? sumColorStocksMap(newProduct.colors, syncedColorStocks)
+        : {
+            S: Math.max(0, Math.round(newProduct.stock.S ?? 0)),
+            M: Math.max(0, Math.round(newProduct.stock.M ?? 0)),
+            L: Math.max(0, Math.round(newProduct.stock.L ?? 0)),
+            XL: Math.max(0, Math.round(newProduct.stock.XL ?? 0)),
+            XXL: Math.max(0, Math.round(newProduct.stock.XXL ?? 0)),
+          };
+
       const productToSave: Product = {
         id: newProductId,
         name: newProduct.name.trim(),
@@ -929,13 +1185,8 @@ export function AdminDashboard({
         image: newProduct.image,
         galleryImages: newProduct.galleryImages,
         colors: newProduct.colors,
-        stock: {
-          S: Math.max(0, Math.round(newProduct.stock.S ?? 0)),
-          M: Math.max(0, Math.round(newProduct.stock.M ?? 0)),
-          L: Math.max(0, Math.round(newProduct.stock.L ?? 0)),
-          XL: Math.max(0, Math.round(newProduct.stock.XL ?? 0)),
-          XXL: Math.max(0, Math.round(newProduct.stock.XXL ?? 0)),
-        },
+        ...(hasColorStocks ? { colorStocks: syncedColorStocks } : {}),
+        stock: syncedStock,
         published: newProduct.published,
       };
       await saveProductToFirestore(productToSave);
@@ -949,6 +1200,7 @@ export function AdminDashboard({
         image: '',
         galleryImages: [],
         colors: [],
+        colorStocks: {},
         stock: { S: 5, M: 8, L: 8, XL: 4, XXL: 3 },
         published: true,
       });
@@ -961,18 +1213,39 @@ export function AdminDashboard({
 
   const handleSaveProduct = async (prod: Product) => {
     try {
-      await saveProductToFirestore({
+      const cleanColors = (prod.colors || []).map((c) => c.trim()).filter(Boolean);
+      const hasPerColor =
+        cleanColors.length > 0 &&
+        Boolean(prod.colorStocks && Object.keys(prod.colorStocks).length > 0);
+      const syncedColorStocks: Record<string, Record<SizeKey, number>> = {};
+      if (hasPerColor) {
+        for (const clr of cleanColors) {
+          syncedColorStocks[clr] = getColorRowStock(prod.colorStocks, clr);
+        }
+      }
+      const syncedStock = hasPerColor
+        ? sumColorStocksMap(cleanColors, syncedColorStocks)
+        : {
+            S: Math.max(0, Math.round(prod.stock?.S ?? 0)),
+            M: Math.max(0, Math.round(prod.stock?.M ?? 0)),
+            L: Math.max(0, Math.round(prod.stock?.L ?? 0)),
+            XL: Math.max(0, Math.round(prod.stock?.XL ?? 0)),
+            XXL: Math.max(0, Math.round(prod.stock?.XXL ?? 0)),
+          };
+
+      const productPayload: Product = {
         ...prod,
-        colors: prod.colors || [],
-        stock: {
-          S: Math.max(0, Math.round(prod.stock?.S ?? 0)),
-          M: Math.max(0, Math.round(prod.stock?.M ?? 0)),
-          L: Math.max(0, Math.round(prod.stock?.L ?? 0)),
-          XL: Math.max(0, Math.round(prod.stock?.XL ?? 0)),
-          XXL: Math.max(0, Math.round(prod.stock?.XXL ?? 0)),
-        },
+        colors: cleanColors,
+        stock: syncedStock,
         published: prod.published !== false,
-      });
+      };
+      if (hasPerColor) {
+        productPayload.colorStocks = syncedColorStocks;
+      } else {
+        delete productPayload.colorStocks;
+      }
+
+      await saveProductToFirestore(productPayload);
       setSavedProductId(prod.id);
       setTimeout(() => {
         setSavedProductId((curr) => (curr === prod.id ? null : curr));
@@ -2137,29 +2410,6 @@ export function AdminDashboard({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5 max-w-xl">
-                    {SIZES.map((s) => (
-                      <label key={s} className="block space-y-1">
-                        <span className="text-xs font-bold font-display">مقاس {s}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          value={newProduct.stock[s] ?? 0}
-                          onChange={(e) =>
-                            setNewProduct({
-                              ...newProduct,
-                              stock: {
-                                ...newProduct.stock,
-                                [s]: Math.max(0, Number(e.target.value)),
-                              },
-                            })
-                          }
-                          className="w-full h-10 rounded-lg border border-black/15 px-2.5 text-sm font-mono-num text-center"
-                        />
-                      </label>
-                    ))}
-                  </div>
-
                   {/* Available Colors Selector */}
                   <div className="space-y-2.5 pt-1 border-t border-black/8">
                     <span className="block text-xs font-bold text-[#141518]">
@@ -2231,6 +2481,91 @@ export function AdminDashboard({
                     )}
                   </div>
 
+                  {newProduct.colors.length === 0 ? (
+                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5 max-w-xl">
+                      {SIZES.map((s) => (
+                        <label key={s} className="block space-y-1">
+                          <span className="text-xs font-bold font-display">مقاس {s}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            value={newProduct.stock[s] ?? 0}
+                            onChange={(e) =>
+                              setNewProduct({
+                                ...newProduct,
+                                stock: {
+                                  ...newProduct.stock,
+                                  [s]: Math.max(0, Number(e.target.value)),
+                                },
+                              })
+                            }
+                            className="w-full h-10 rounded-lg border border-black/15 px-2.5 text-sm font-mono-num text-center"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="space-y-2 rounded-lg border border-black/10 bg-[#FAF9F7] p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#141518]">
+                          المخزون حسب اللون والمقاس
+                        </span>
+                        <span className="text-[11px] text-[#64676E] tabular-nums">
+                          الإجمالي:{' '}
+                          {SIZES.reduce((sum, s) => sum + (newProduct.stock[s] ?? 0), 0)} قطعة
+                        </span>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr className="text-[#64676E] border-b border-black/8">
+                              <th className="py-1.5 px-2 text-right font-semibold">اللون</th>
+                              {SIZES.map((s) => (
+                                <th key={s} className="py-1.5 px-1.5 text-center font-display font-bold">
+                                  {s}
+                                </th>
+                              ))}
+                              <th className="py-1.5 px-2 text-center font-semibold">المجموع</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-black/6">
+                            {newProduct.colors.map((clr) => {
+                              const row = getColorRowStock(newProduct.colorStocks, clr);
+                              const rowTotal = SIZES.reduce((sum, s) => sum + row[s], 0);
+                              return (
+                                <tr key={clr}>
+                                  <td className="py-2 px-2 font-semibold text-[#141518] whitespace-nowrap">
+                                    {clr}
+                                  </td>
+                                  {SIZES.map((s) => (
+                                    <td key={s} className="py-1.5 px-1">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        value={row[s]}
+                                        onChange={(e) =>
+                                          updateNewProductColorSizeStock(
+                                            clr,
+                                            s,
+                                            Number(e.target.value)
+                                          )
+                                        }
+                                        className="w-14 sm:w-16 h-8 mx-auto block rounded-md border border-black/15 bg-white px-1.5 text-xs font-mono-num text-center"
+                                      />
+                                    </td>
+                                  ))}
+                                  <td className="py-2 px-2 text-center font-mono-num font-bold text-[#141518]">
+                                    {rowTotal}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
                   <button
                     type="submit"
                     className="inline-flex items-center gap-2 rounded-lg bg-[#141518] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#272930]"
@@ -2244,6 +2579,12 @@ export function AdminDashboard({
               <div className="grid grid-cols-1 gap-4">
                 {localProducts.map((prod) => {
                   const prodColors = prod.colors || [];
+                  const hasPerColorStocks =
+                    prodColors.length > 0 &&
+                    Boolean(prod.colorStocks && Object.keys(prod.colorStocks).length > 0);
+                  const displayedStock = hasPerColorStocks
+                    ? sumColorStocksMap(prodColors, prod.colorStocks)
+                    : prod.stock;
                   return (
                     <div
                       key={prod.id}
@@ -2345,8 +2686,10 @@ export function AdminDashboard({
                                 <input
                                   type="number"
                                   min={0}
-                                  value={prod.stock?.[s] ?? 0}
-                                  onChange={(e) =>
+                                  readOnly={hasPerColorStocks}
+                                  value={displayedStock?.[s] ?? 0}
+                                  onChange={(e) => {
+                                    if (hasPerColorStocks) return;
                                     setLocalProducts((prev) =>
                                       prev.map((p) =>
                                         p.id === prod.id
@@ -2359,9 +2702,18 @@ export function AdminDashboard({
                                             }
                                           : p
                                       )
-                                    )
+                                    );
+                                  }}
+                                  title={
+                                    hasPerColorStocks
+                                      ? 'يُحسب تلقائياً من جدول الألوان والمقاسات أدناه'
+                                      : undefined
                                   }
-                                  className="w-full h-9 rounded-lg border border-black/14 px-2 text-xs font-mono-num text-center"
+                                  className={`w-full h-9 rounded-lg border px-2 text-xs font-mono-num text-center ${
+                                    hasPerColorStocks
+                                      ? 'border-black/8 bg-[#F4F4F1] text-[#4A4C52] cursor-default'
+                                      : 'border-black/14 bg-white'
+                                  }`}
                                 />
                               </label>
                             ))}
@@ -2402,68 +2754,155 @@ export function AdminDashboard({
                       </div>
 
                       {/* Product Available Colors Row */}
-                      <div className="pt-3 border-t border-black/6 flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-semibold text-[#5C5E64]">الألوان المتوفرة:</span>
-                        {prodColors.map((clr) => (
-                          <span
-                            key={clr}
-                            className="inline-flex items-center gap-1 rounded-md bg-[#141518] text-white px-2.5 py-1 text-[11px] font-semibold"
-                          >
-                            <span>{clr}</span>
-                            <button
-                              type="button"
-                              onClick={() => toggleExistingProductColor(prod.id, clr)}
-                              className="text-white/75 hover:text-white"
-                              aria-label={`إزالة اللون ${clr}`}
+                      <div className="pt-3 border-t border-black/6 space-y-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-semibold text-[#5C5E64]">الألوان المتوفرة:</span>
+                          {prodColors.map((clr) => (
+                            <span
+                              key={clr}
+                              className="inline-flex items-center gap-1 rounded-md bg-[#141518] text-white px-2.5 py-1 text-[11px] font-semibold"
                             >
-                              <X className="h-3 w-3" />
-                            </button>
-                          </span>
-                        ))}
-
-                        <select
-                          value=""
-                          onChange={(e) => {
-                            if (e.target.value) {
-                              if (!prodColors.includes(e.target.value)) {
-                                toggleExistingProductColor(prod.id, e.target.value);
-                              }
-                            }
-                          }}
-                          className="h-8 rounded-lg border border-black/14 bg-[#FAF9F7] px-2 text-xs"
-                        >
-                          <option value="">+ لون سريع</option>
-                          {COLOR_PRESETS.filter((c) => !prodColors.includes(c)).map((clr) => (
-                            <option key={clr} value={clr}>
-                              {clr}
-                            </option>
+                              <span>{clr}</span>
+                              <button
+                                type="button"
+                                onClick={() => toggleExistingProductColor(prod.id, clr)}
+                                className="text-white/75 hover:text-white"
+                                aria-label={`إزالة اللون ${clr}`}
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
                           ))}
-                        </select>
 
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            value={editColorInputs[prod.id] || ''}
-                            onChange={(e) =>
-                              setEditColorInputs((prev) => ({ ...prev, [prod.id]: e.target.value }))
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                addCustomExistingColor(prod.id);
+                          <select
+                            value=""
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                if (!prodColors.includes(e.target.value)) {
+                                  toggleExistingProductColor(prod.id, e.target.value);
+                                }
                               }
                             }}
-                            placeholder="لون مخصص..."
-                            className="h-8 w-28 sm:w-32 rounded-lg border border-black/14 px-2.5 text-xs"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => addCustomExistingColor(prod.id)}
-                            className="h-8 rounded-lg border border-black/14 bg-white px-2.5 text-xs font-semibold hover:bg-[#F6F6F4]"
+                            className="h-8 rounded-lg border border-black/14 bg-[#FAF9F7] px-2 text-xs"
                           >
-                            إضافة
-                          </button>
+                            <option value="">+ لون سريع</option>
+                            {COLOR_PRESETS.filter((c) => !prodColors.includes(c)).map((clr) => (
+                              <option key={clr} value={clr}>
+                                {clr}
+                              </option>
+                            ))}
+                          </select>
+
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={editColorInputs[prod.id] || ''}
+                              onChange={(e) =>
+                                setEditColorInputs((prev) => ({ ...prev, [prod.id]: e.target.value }))
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  addCustomExistingColor(prod.id);
+                                }
+                              }}
+                              placeholder="لون مخصص..."
+                              className="h-8 w-28 sm:w-32 rounded-lg border border-black/14 px-2.5 text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => addCustomExistingColor(prod.id)}
+                              className="h-8 rounded-lg border border-black/14 bg-white px-2.5 text-xs font-semibold hover:bg-[#F6F6F4]"
+                            >
+                              إضافة
+                            </button>
+                          </div>
+
+                          {prodColors.length > 0 && !hasPerColorStocks && (
+                            <button
+                              type="button"
+                              onClick={() => enableExistingProductColorStocks(prod.id)}
+                              className="h-8 rounded-lg border border-[#B48A5A]/45 bg-[#FAF6EF] px-2.5 text-[11px] font-semibold text-[#7A5428] hover:bg-[#F3E9D8] transition-colors"
+                            >
+                              تحديد الكمية لكل لون ومقاس
+                            </button>
+                          )}
+
+                          {hasPerColorStocks && (
+                            <button
+                              type="button"
+                              onClick={() => disableExistingProductColorStocks(prod.id)}
+                              className="h-8 rounded-lg border border-black/14 bg-[#FAF9F7] px-2.5 text-[11px] font-semibold text-[#5C5E64] hover:bg-black/5 transition-colors"
+                            >
+                              توحيد المخزون بدون تفصيل الألوان
+                            </button>
+                          )}
                         </div>
+
+                        {hasPerColorStocks && (
+                          <div className="rounded-lg border border-black/10 bg-[#FAF9F7] p-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-[#141518]">
+                                كمية كل لون ومقاس (اضغط &quot;حفظ&quot; بعد التعديل)
+                              </span>
+                              <span className="text-[11px] text-[#64676E] tabular-nums">
+                                المجموع: {getTotalProductStock(prod)} قطعة
+                              </span>
+                            </div>
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-xs">
+                                <thead>
+                                  <tr className="text-[#64676E] border-b border-black/8">
+                                    <th className="py-1.5 px-2 text-right font-semibold">اللون</th>
+                                    {SIZES.map((s) => (
+                                      <th
+                                        key={s}
+                                        className="py-1.5 px-1.5 text-center font-display font-bold"
+                                      >
+                                        {s}
+                                      </th>
+                                    ))}
+                                    <th className="py-1.5 px-2 text-center font-semibold">المجموع</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-black/6">
+                                  {prodColors.map((clr) => {
+                                    const row = getColorRowStock(prod.colorStocks, clr);
+                                    const rowTotal = SIZES.reduce((sum, s) => sum + row[s], 0);
+                                    return (
+                                      <tr key={clr}>
+                                        <td className="py-2 px-2 font-semibold text-[#141518] whitespace-nowrap">
+                                          {clr}
+                                        </td>
+                                        {SIZES.map((s) => (
+                                          <td key={s} className="py-1.5 px-1">
+                                            <input
+                                              type="number"
+                                              min={0}
+                                              value={row[s]}
+                                              onChange={(e) =>
+                                                updateExistingProductColorSizeStock(
+                                                  prod.id,
+                                                  clr,
+                                                  s,
+                                                  Number(e.target.value)
+                                                )
+                                              }
+                                              className="w-14 sm:w-16 h-8 mx-auto block rounded-md border border-black/15 bg-white px-1.5 text-xs font-mono-num text-center"
+                                            />
+                                          </td>
+                                        ))}
+                                        <td className="py-2 px-2 text-center font-mono-num font-bold text-[#141518]">
+                                          {rowTotal}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Product Gallery Images Row */}

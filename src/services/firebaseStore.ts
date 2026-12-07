@@ -93,6 +93,51 @@ function buildProductFirestoreDoc(prod: Product): Product {
   const rawImage = String(prod.image || '').trim();
   const cleanImage = rawImage.startsWith('data:image/') ? '' : rawImage.slice(0, 2048);
 
+  let cleanColorStocks:
+    | Record<string, Record<'S' | 'M' | 'L' | 'XL' | 'XXL', number>>
+    | undefined;
+  if (cleanColors.length > 0 && prod.colorStocks && typeof prod.colorStocks === 'object') {
+    const rawEntries = Object.entries(prod.colorStocks);
+    if (rawEntries.length > 0) {
+      cleanColorStocks = {};
+      for (const clr of cleanColors) {
+        const matched =
+          clr in prod.colorStocks
+            ? prod.colorStocks[clr]
+            : rawEntries.find(([k]) => k.trim() === clr)?.[1];
+        cleanColorStocks[clr] = {
+          S: Math.max(0, Math.min(100000, Math.round(Number(matched?.S ?? 0)))),
+          M: Math.max(0, Math.min(100000, Math.round(Number(matched?.M ?? 0)))),
+          L: Math.max(0, Math.min(100000, Math.round(Number(matched?.L ?? 0)))),
+          XL: Math.max(0, Math.min(100000, Math.round(Number(matched?.XL ?? 0)))),
+          XXL: Math.max(0, Math.min(100000, Math.round(Number(matched?.XXL ?? 0)))),
+        };
+      }
+    }
+  }
+
+  const syncedStock = cleanColorStocks
+    ? cleanColors.reduce(
+        (acc, clr) => {
+          const m = cleanColorStocks![clr];
+          return {
+            S: Math.min(100000, acc.S + m.S),
+            M: Math.min(100000, acc.M + m.M),
+            L: Math.min(100000, acc.L + m.L),
+            XL: Math.min(100000, acc.XL + m.XL),
+            XXL: Math.min(100000, acc.XXL + m.XXL),
+          };
+        },
+        { S: 0, M: 0, L: 0, XL: 0, XXL: 0 }
+      )
+    : {
+        S: Math.max(0, Math.min(100000, Math.round(Number(prod.stock?.S ?? 0)))),
+        M: Math.max(0, Math.min(100000, Math.round(Number(prod.stock?.M ?? 0)))),
+        L: Math.max(0, Math.min(100000, Math.round(Number(prod.stock?.L ?? 0)))),
+        XL: Math.max(0, Math.min(100000, Math.round(Number(prod.stock?.XL ?? 0)))),
+        XXL: Math.max(0, Math.min(100000, Math.round(Number(prod.stock?.XXL ?? 0)))),
+      };
+
   return {
     id: sanitizeId(prod.id),
     name: String(prod.name || '').slice(0, 180),
@@ -108,14 +153,8 @@ function buildProductFirestoreDoc(prod: Product): Product {
           .map((val) => val.slice(0, 2048))
       : [],
     colors: cleanColors,
-    ...(prod.colorStocks ? { colorStocks: prod.colorStocks } : {}),
-    stock: {
-      S: Math.max(0, Math.round(Number(prod.stock?.S ?? 0))),
-      M: Math.max(0, Math.round(Number(prod.stock?.M ?? 0))),
-      L: Math.max(0, Math.round(Number(prod.stock?.L ?? 0))),
-      XL: Math.max(0, Math.round(Number(prod.stock?.XL ?? 0))),
-      XXL: Math.max(0, Math.round(Number(prod.stock?.XXL ?? 0))),
-    },
+    ...(cleanColorStocks ? { colorStocks: cleanColorStocks } : {}),
+    stock: syncedStock,
     published: prod.published !== false,
     featured: Boolean(prod.featured),
     updatedAt: new Date().toISOString(),
@@ -574,12 +613,34 @@ export async function updateOrderStatusInFirestore(
 
         const stockMapByProd = new Map<
           string,
-          { ref: ReturnType<typeof doc>; stock: Record<'S' | 'M' | 'L' | 'XL' | 'XXL', number>; changed: boolean }
+          {
+            ref: ReturnType<typeof doc>;
+            stock: Record<'S' | 'M' | 'L' | 'XL' | 'XXL', number>;
+            colorStocks?: Record<string, Record<'S' | 'M' | 'L' | 'XL' | 'XXL', number>>;
+            changed: boolean;
+            colorStocksChanged: boolean;
+          }
         >();
 
         for (const { pid, prodRef, prodSnap } of prodEntries) {
           if (!prodSnap.exists()) continue;
           const prod = prodSnap.data() as Product;
+          let clonedColorStocks:
+            | Record<string, Record<'S' | 'M' | 'L' | 'XL' | 'XXL', number>>
+            | undefined;
+          if (prod.colorStocks && typeof prod.colorStocks === 'object') {
+            clonedColorStocks = {};
+            for (const [clr, clrMap] of Object.entries(prod.colorStocks)) {
+              if (!clrMap || typeof clrMap !== 'object') continue;
+              clonedColorStocks[clr] = {
+                S: Math.max(0, Math.min(100000, Math.round(Number(clrMap.S ?? 0)))),
+                M: Math.max(0, Math.min(100000, Math.round(Number(clrMap.M ?? 0)))),
+                L: Math.max(0, Math.min(100000, Math.round(Number(clrMap.L ?? 0)))),
+                XL: Math.max(0, Math.min(100000, Math.round(Number(clrMap.XL ?? 0)))),
+                XXL: Math.max(0, Math.min(100000, Math.round(Number(clrMap.XXL ?? 0)))),
+              };
+            }
+          }
           stockMapByProd.set(pid, {
             ref: prodRef,
             stock: {
@@ -589,7 +650,9 @@ export async function updateOrderStatusInFirestore(
               XL: Math.max(0, Math.min(100000, Math.round(Number(prod.stock?.XL ?? 0)))),
               XXL: Math.max(0, Math.min(100000, Math.round(Number(prod.stock?.XXL ?? 0)))),
             },
+            ...(clonedColorStocks ? { colorStocks: clonedColorStocks } : {}),
             changed: false,
+            colorStocksChanged: false,
           });
         }
 
@@ -604,14 +667,67 @@ export async function updateOrderStatusInFirestore(
           const current = entry.stock[item.size];
           entry.stock[item.size] = Math.max(0, Math.min(100000, current + direction * qty));
           entry.changed = true;
+
+          if (entry.colorStocks && item.color) {
+            const rawColor = String(item.color);
+            const trimmedColor = rawColor.trim();
+            const matchedKey =
+              rawColor in entry.colorStocks
+                ? rawColor
+                : Object.keys(entry.colorStocks).find((k) => k.trim() === trimmedColor);
+            if (matchedKey) {
+              const currClr = entry.colorStocks[matchedKey][item.size] ?? 0;
+              entry.colorStocks[matchedKey][item.size] = Math.max(
+                0,
+                Math.min(100000, currClr + direction * qty)
+              );
+              entry.colorStocksChanged = true;
+            }
+          }
         }
 
         for (const entry of stockMapByProd.values()) {
           if (entry.changed) {
-            tx.update(entry.ref, {
+            if (entry.colorStocksChanged && entry.colorStocks) {
+              const prodSnap = prodEntries.find((p) => p.prodRef.id === entry.ref.id)?.prodSnap;
+              const rawColors = prodSnap?.exists()
+                ? ((prodSnap.data() as Product).colors || [])
+                    .map((c) => String(c || '').trim())
+                    .filter(Boolean)
+                : [];
+              const keysToSum =
+                rawColors.length > 0
+                  ? rawColors
+                      .map((c) =>
+                        c in entry.colorStocks!
+                          ? c
+                          : Object.keys(entry.colorStocks!).find((k) => k.trim() === c)
+                      )
+                      .filter((k): k is string => Boolean(k))
+                  : Object.keys(entry.colorStocks);
+
+              if (keysToSum.length > 0) {
+                const recomputed = { S: 0, M: 0, L: 0, XL: 0, XXL: 0 };
+                for (const k of keysToSum) {
+                  const m = entry.colorStocks[k];
+                  if (!m) continue;
+                  recomputed.S = Math.min(100000, recomputed.S + m.S);
+                  recomputed.M = Math.min(100000, recomputed.M + m.M);
+                  recomputed.L = Math.min(100000, recomputed.L + m.L);
+                  recomputed.XL = Math.min(100000, recomputed.XL + m.XL);
+                  recomputed.XXL = Math.min(100000, recomputed.XXL + m.XXL);
+                }
+                entry.stock = recomputed;
+              }
+            }
+            const updatePayload: Record<string, unknown> = {
               stock: entry.stock,
               updatedAt: nowIso,
-            });
+            };
+            if (entry.colorStocksChanged && entry.colorStocks) {
+              updatePayload.colorStocks = entry.colorStocks;
+            }
+            tx.update(entry.ref, updatePayload);
           }
         }
 
@@ -709,45 +825,77 @@ export async function saveDeliveryConfigToFirestore(params: {
 }): Promise<void> {
   const { offices, wilayas, municipalityOverrides, existingOverrideIds } = params;
   try {
-    const batch1 = writeBatch(db);
+    const ops: Array<{
+      type: 'set' | 'delete';
+      ref: ReturnType<typeof doc>;
+      data?: Record<string, unknown>;
+    }> = [];
+
     for (const off of offices) {
       const id = sanitizeId(off.id);
-      batch1.set(doc(db, 'deliveryOffices', id), {
-        id,
-        name: String(off.name).slice(0, 120),
-        active: Boolean(off.active),
-        note: String(off.note || '').slice(0, 300),
+      ops.push({
+        type: 'set',
+        ref: doc(db, 'deliveryOffices', id),
+        data: {
+          id,
+          name: String(off.name).slice(0, 120),
+          active: Boolean(off.active),
+          note: String(off.note || '').slice(0, 300),
+        },
       });
     }
     for (const w of wilayas) {
-      batch1.set(doc(db, 'wilayas', w.code), {
-        code: w.code,
-        nameAr: String(w.nameAr).slice(0, 80),
-        nameFr: String(w.nameFr).slice(0, 80),
-        region: w.region,
-        municipalities: w.municipalities.slice(0, 120),
-        rates: w.rates,
+      ops.push({
+        type: 'set',
+        ref: doc(db, 'wilayas', w.code),
+        data: {
+          code: w.code,
+          nameAr: String(w.nameAr).slice(0, 80),
+          nameFr: String(w.nameFr).slice(0, 80),
+          region: w.region,
+          municipalities: w.municipalities.slice(0, 120),
+          rates: w.rates,
+        },
       });
     }
 
     const nextIds = new Set(municipalityOverrides.map((o) => sanitizeId(o.id)));
     for (const oldId of existingOverrideIds) {
       if (!nextIds.has(oldId)) {
-        batch1.delete(doc(db, 'municipalityOverrides', oldId));
+        ops.push({
+          type: 'delete',
+          ref: doc(db, 'municipalityOverrides', oldId),
+        });
       }
     }
     for (const ov of municipalityOverrides) {
       const id = sanitizeId(ov.id);
-      batch1.set(doc(db, 'municipalityOverrides', id), {
-        id,
-        wilayaCode: ov.wilayaCode,
-        municipalityName: String(ov.municipalityName).slice(0, 100),
-        officeId: sanitizeId(ov.officeId),
-        homePrice: Math.max(0, Math.round(ov.homePrice)),
-        deskPrice: Math.max(0, Math.round(ov.deskPrice)),
+      ops.push({
+        type: 'set',
+        ref: doc(db, 'municipalityOverrides', id),
+        data: {
+          id,
+          wilayaCode: ov.wilayaCode,
+          municipalityName: String(ov.municipalityName).slice(0, 100),
+          officeId: sanitizeId(ov.officeId),
+          homePrice: Math.max(0, Math.round(ov.homePrice)),
+          deskPrice: Math.max(0, Math.round(ov.deskPrice)),
+        },
       });
     }
-    await batch1.commit();
+
+    const CHUNK = 400;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const op of ops.slice(i, i + CHUNK)) {
+        if (op.type === 'delete') {
+          batch.delete(op.ref);
+        } else if (op.data) {
+          batch.set(op.ref, op.data);
+        }
+      }
+      await batch.commit();
+    }
 
     const deliveryCatalog = buildCompactDeliveryBundle({
       offices,

@@ -7,32 +7,66 @@ export function formatDzd(amount: number): string {
   return `${Math.round(amount).toLocaleString('fr-DZ')} د.ج`;
 }
 
+function findColorStockMap(
+  product: Product,
+  color?: string
+): Record<SizeKey, number> | undefined {
+  if (!color || !product.colorStocks || typeof product.colorStocks !== 'object') {
+    return undefined;
+  }
+  if (color in product.colorStocks) {
+    return product.colorStocks[color];
+  }
+  const trimmed = color.trim();
+  if (!trimmed) return undefined;
+  const matchedKey = Object.keys(product.colorStocks).find((k) => k.trim() === trimmed);
+  return matchedKey ? product.colorStocks[matchedKey] : undefined;
+}
+
 export function getTotalProductStock(product: Product): number {
+  const colors = (product.colors || []).map((c) => c.trim()).filter(Boolean);
+  if (colors.length > 0 && product.colorStocks && Object.keys(product.colorStocks).length > 0) {
+    const hasMatchingColor = colors.some((c) => Boolean(findColorStockMap(product, c)));
+    if (hasMatchingColor) {
+      return colors.reduce((sum, c) => {
+        const m = findColorStockMap(product, c);
+        if (!m) return sum;
+        return (
+          sum +
+          Math.max(0, Number(m.S ?? 0)) +
+          Math.max(0, Number(m.M ?? 0)) +
+          Math.max(0, Number(m.L ?? 0)) +
+          Math.max(0, Number(m.XL ?? 0)) +
+          Math.max(0, Number(m.XXL ?? 0))
+        );
+      }, 0);
+    }
+  }
   return (
-    (product.stock?.S ?? 0) +
-    (product.stock?.M ?? 0) +
-    (product.stock?.L ?? 0) +
-    (product.stock?.XL ?? 0) +
-    (product.stock?.XXL ?? 0)
+    Math.max(0, Number(product.stock?.S ?? 0)) +
+    Math.max(0, Number(product.stock?.M ?? 0)) +
+    Math.max(0, Number(product.stock?.L ?? 0)) +
+    Math.max(0, Number(product.stock?.XL ?? 0)) +
+    Math.max(0, Number(product.stock?.XXL ?? 0))
   );
 }
 
 export function getProductColorTotalStock(product: Product, color: string): number {
-  const colorMap = color ? product.colorStocks?.[color] : undefined;
+  const colorMap = findColorStockMap(product, color);
   if (colorMap) {
     return (
-      (colorMap.S ?? 0) +
-      (colorMap.M ?? 0) +
-      (colorMap.L ?? 0) +
-      (colorMap.XL ?? 0) +
-      (colorMap.XXL ?? 0)
+      Math.max(0, Number(colorMap.S ?? 0)) +
+      Math.max(0, Number(colorMap.M ?? 0)) +
+      Math.max(0, Number(colorMap.L ?? 0)) +
+      Math.max(0, Number(colorMap.XL ?? 0)) +
+      Math.max(0, Number(colorMap.XXL ?? 0))
     );
   }
   return getTotalProductStock(product);
 }
 
 export function getProductSizeStock(product: Product, size: SizeKey, color?: string): number {
-  const colorMap = color ? product.colorStocks?.[color] : undefined;
+  const colorMap = findColorStockMap(product, color);
   if (colorMap) {
     return Math.max(0, Number(colorMap[size] ?? 0));
   }

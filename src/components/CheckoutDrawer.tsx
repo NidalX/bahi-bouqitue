@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Building2,
   CheckCircle2,
   Home,
@@ -160,11 +161,39 @@ export function CheckoutDrawer({
 
   const effectiveOfficeId =
     activeOffices.find((o) => o.id === officeId)?.id || activeOffices[0]?.id || 'worldexpress';
+  const effectiveOfficeName =
+    activeOffices.find((o) => o.id === effectiveOfficeId)?.name || 'مكتب التوصيل';
 
-  const { anyAvailable, homeAvailable, deskAvailable } = getWilayaDeliveryAvailability(
-    selectedWilaya,
-    effectiveOfficeId
-  );
+  const homeOption = resolveDeliveryFee({
+    wilaya: selectedWilaya,
+    municipality: effectiveMunicipality,
+    officeId: effectiveOfficeId,
+    deliveryType: 'home',
+    overrides,
+  });
+
+  const deskOption = resolveDeliveryFee({
+    wilaya: selectedWilaya,
+    municipality: effectiveMunicipality,
+    officeId: effectiveOfficeId,
+    deliveryType: 'desk',
+    overrides,
+  });
+
+  const homeOptionFee = homeOption.fee;
+  const deskOptionFee = deskOption.fee;
+  const homeAvailable = homeOption.available;
+  const deskAvailable = deskOption.available;
+  const anyAvailable = homeAvailable || deskAvailable;
+
+  const alternativeAvailableOffices = useMemo(() => {
+    if (!selectedWilaya) return [];
+    return activeOffices.filter(
+      (o) =>
+        o.id !== effectiveOfficeId &&
+        getWilayaDeliveryAvailability(selectedWilaya, o.id).anyAvailable
+    );
+  }, [activeOffices, effectiveOfficeId, selectedWilaya]);
 
   useEffect(() => {
     if (!anyAvailable) return;
@@ -183,22 +212,7 @@ export function CheckoutDrawer({
     overrides,
   });
 
-  const deskOptionFee = resolveDeliveryFee({
-    wilaya: selectedWilaya,
-    municipality: effectiveMunicipality,
-    officeId: effectiveOfficeId,
-    deliveryType: 'desk',
-    overrides,
-  }).fee;
-
-  const homeOptionFee = resolveDeliveryFee({
-    wilaya: selectedWilaya,
-    municipality: effectiveMunicipality,
-    officeId: effectiveOfficeId,
-    deliveryType: 'home',
-    overrides,
-  }).fee;
-
+  const canSubmitOrder = Boolean(selectedWilaya) && anyAvailable && isDeliveryAvailable;
   const total = subtotal + deliveryFee;
 
   if (!isOpen) return null;
@@ -234,7 +248,7 @@ export function CheckoutDrawer({
       setErrorMsg(
         anyAvailable
           ? `عذراً، طريقة الاستلام (${deliveryType === 'home' ? 'للمنزل' : 'من المكتب'}) غير متاحة حالياً لولاية ${selectedWilaya?.nameAr || ''}`
-          : `عذراً، لا يوجد توصيل متاح إلى ولاية ${selectedWilaya?.nameAr || ''} عبر هذا المكتب حالياً`
+          : `عذراً، لا يوجد توصيل إلى ولاية ${selectedWilaya?.nameAr || ''} — لا يمكن إتمام الطلب لهذه الولاية`
       );
       scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
@@ -479,6 +493,31 @@ export function CheckoutDrawer({
                 <div className="space-y-4 pt-2 border-t border-black/10">
                   <h3 className="text-sm font-bold text-[#141518]">بيانات التوصيل والاستلام</h3>
 
+                  {wilayas.length > 0 && selectedWilaya && !anyAvailable && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2.5 rounded-xl bg-[#FDF2F2] border border-[#C53030]/35 px-3.5 py-3 text-xs font-semibold text-[#9B1C1C]"
+                    >
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <p className="font-bold">
+                          عذراً، لا يوجد توصيل حالياً إلى ولاية {selectedWilaya.nameAr}
+                          {alternativeAvailableOffices.length > 0
+                            ? ` عبر مكتب ${effectiveOfficeName}`
+                            : ''}
+                          .
+                        </p>
+                        <p className="text-[11px] font-medium text-[#9B1C1C]/90">
+                          {alternativeAvailableOffices.length > 0
+                            ? `لا يمكن إتمام الطلب عبر هذا المكتب. يمكنك اختيار ولاية أخرى أو تغيير مكتب التوصيل إلى: ${alternativeAvailableOffices
+                                .map((o) => o.name)
+                                .join(' أو ')}.`
+                            : 'لا يمكن إتمام الطلب لهذه الولاية حالياً، يرجى اختيار ولاية أخرى متاح لها التوصيل.'}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
                   {errorMsg && (
                     <div className="rounded-lg bg-[#FDF2F2] border border-[#C53030]/25 px-3.5 py-2.5 text-xs font-semibold text-[#9B1C1C]">
                       {errorMsg}
@@ -527,7 +566,11 @@ export function CheckoutDrawer({
                     <select
                       value={selectedWilaya?.code || ''}
                       onChange={(e) => handleWilayaSelect(e.target.value)}
-                      className="w-full h-11 rounded-lg border border-black/15 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none"
+                      className={`w-full h-11 rounded-lg border px-3 text-sm focus:outline-none ${
+                        wilayas.length > 0 && !anyAvailable
+                          ? 'border-[#C53030]/50 bg-[#FDF2F2] text-[#9B1C1C] font-semibold focus:border-[#9B1C1C]'
+                          : 'border-black/15 bg-[#F9F9F7] text-[#141518] focus:border-[#141518]'
+                      }`}
                     >
                       {wilayas.length === 0 ? (
                         <option value="">جاري تحميل الولايات...</option>
@@ -547,6 +590,11 @@ export function CheckoutDrawer({
                         })
                       )}
                     </select>
+                    {wilayas.length > 0 && selectedWilaya && !anyAvailable && (
+                      <p className="text-xs font-semibold text-[#9B1C1C]">
+                        لا يوجد توصيل إلى ولاية {selectedWilaya.nameAr} — لا يمكن إرسال طلب لهذه الولاية.
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-2">
@@ -555,7 +603,8 @@ export function CheckoutDrawer({
                       <select
                         value={municipalitySelect}
                         onChange={(e) => setMunicipalitySelect(e.target.value)}
-                        className="w-full h-11 rounded-lg border border-black/15 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none"
+                        disabled={!anyAvailable || wilayas.length === 0}
+                        className="w-full h-11 rounded-lg border border-black/15 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {(selectedWilaya?.municipalities || []).map((m, idx) => (
                           <option key={`${m}-${idx}`} value={m}>
@@ -565,7 +614,7 @@ export function CheckoutDrawer({
                         <option value="__custom__">أخرى (كتابة اسم البلدية يدوياً)</option>
                       </select>
                     </label>
-                    {municipalitySelect === '__custom__' && (
+                    {municipalitySelect === '__custom__' && anyAvailable && (
                       <input
                         type="text"
                         value={customMunicipality}
@@ -595,8 +644,10 @@ export function CheckoutDrawer({
                     <span className="block text-xs font-semibold text-[#3C3E44]">طريقة الاستلام *</span>
                     {!anyAvailable ? (
                       <div className="rounded-xl border border-[#C53030]/30 bg-[#FDF2F2] px-3.5 py-3 text-xs font-semibold text-[#9B1C1C]">
-                        عذراً، لا يوجد توصيل حالياً إلى ولاية {selectedWilaya?.nameAr} عبر هذا المكتب.
-                        يرجى اختيار ولاية أخرى أو تجربة مكتب توصيل آخر.
+                        عذراً، لا يوجد توصيل حالياً إلى ولاية {selectedWilaya?.nameAr}
+                        {alternativeAvailableOffices.length > 0
+                          ? ` عبر مكتب ${effectiveOfficeName}. يرجى اختيار ولاية أخرى أو تجربة مكتب توصيل آخر.`
+                          : '، ولا يمكن إتمام الطلب لهذه الولاية.'}
                       </div>
                     ) : (
                       <>
@@ -659,10 +710,11 @@ export function CheckoutDrawer({
                     <span className="text-xs font-semibold text-[#3C3E44]">عنوان إضافي / ملاحظة (اختياري)</span>
                     <input
                       type="text"
+                      disabled={!anyAvailable}
                       value={addressNote}
                       onChange={(e) => setAddressNote(e.target.value)}
                       placeholder="الحي، الشارع أو وقت الاتصال المفضل..."
-                      className="w-full h-11 rounded-lg border border-black/15 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none"
+                      className="w-full h-11 rounded-lg border border-black/15 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                     />
                   </label>
                 </div>
@@ -681,21 +733,24 @@ export function CheckoutDrawer({
               {step === 'checkout' && (
                 <div className="flex justify-between text-[#5C5E64]">
                   <span>
-                    التوصيل ({selectedWilaya?.nameAr} — {deliveryType === 'home' ? 'للمنزل' : 'للمكتب'}):
+                    التوصيل ({selectedWilaya?.nameAr}
+                    {canSubmitOrder ? ` — ${deliveryType === 'home' ? 'للمنزل' : 'للمكتب'}` : ''}):
                   </span>
                   <span
                     className={`font-mono-num font-semibold ${
-                      isDeliveryAvailable ? 'text-[#141518]' : 'text-[#9B1C1C]'
+                      canSubmitOrder ? 'text-[#141518]' : 'text-[#9B1C1C]'
                     }`}
                   >
-                    {isDeliveryAvailable ? formatDzd(deliveryFee) : 'لا يوجد توصيل'}
+                    {canSubmitOrder ? formatDzd(deliveryFee) : 'لا يوجد توصيل'}
                   </span>
                 </div>
               )}
               <div className="flex justify-between text-base font-bold text-[#141518] pt-1 border-t border-black/8">
                 <span>{step === 'checkout' ? 'المجموع الإجمالي:' : 'المجموع الفرعي:'}</span>
                 <span className="font-mono-num">
-                  {formatDzd(step === 'checkout' ? total : subtotal)}
+                  {step === 'checkout' && !canSubmitOrder
+                    ? 'غير متاح'
+                    : formatDzd(step === 'checkout' ? total : subtotal)}
                 </span>
               </div>
             </div>
@@ -721,11 +776,11 @@ export function CheckoutDrawer({
               <button
                 type="button"
                 onClick={submitOrder}
-                disabled={submitting || !isDeliveryAvailable}
+                disabled={submitting || !canSubmitOrder}
                 className="w-full min-h-[46px] rounded-lg bg-[#141518] px-5 py-3 text-sm font-semibold text-white hover:bg-[#272930] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
-                {!isDeliveryAvailable
-                  ? 'التوصيل غير متاح لهذه الولاية'
+                {!canSubmitOrder
+                  ? 'لا يوجد توصيل لهذه الولاية — لا يمكن الطلب'
                   : submitting
                     ? 'جاري تسجيل الطلب...'
                     : 'تأكيد الطلب — الدفع عند الاستلام'}

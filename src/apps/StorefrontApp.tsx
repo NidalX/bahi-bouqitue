@@ -48,7 +48,6 @@ const CheckoutDrawer = lazy(() =>
 
 const PRODUCTS_CACHE_KEY = 'bahi_boutique_products_v1';
 const DELIVERY_CACHE_KEY = 'bahi_boutique_delivery_cache_v1';
-const DELIVERY_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 
 interface PublicStoreState {
   products: Product[];
@@ -164,35 +163,6 @@ export function StorefrontApp() {
 
   const ensureDeliveryMetaLoaded = useCallback(async () => {
     if (deliveryFetchedRef.current) return;
-
-    try {
-      const cachedRaw = localStorage.getItem(DELIVERY_CACHE_KEY);
-      if (cachedRaw) {
-        const parsed = JSON.parse(cachedRaw) as {
-          offices?: DeliveryOffice[];
-          wilayas?: WilayaData[];
-          municipalityOverrides?: MunicipalityOverride[];
-          cachedAt?: number;
-        };
-        if (
-          parsed?.cachedAt &&
-          Date.now() - parsed.cachedAt < DELIVERY_CACHE_TTL_MS &&
-          Array.isArray(parsed.wilayas) &&
-          parsed.wilayas.length > 0
-        ) {
-          deliveryFetchedRef.current = true;
-          setFirestoreSnap((prev) => ({
-            ...prev,
-            offices: parsed.offices,
-            wilayas: parsed.wilayas,
-            municipalityOverrides: parsed.municipalityOverrides || [],
-          }));
-          return;
-        }
-      }
-    } catch {
-      // Ignore cache read error
-    }
 
     deliveryFetchedRef.current = true;
     try {

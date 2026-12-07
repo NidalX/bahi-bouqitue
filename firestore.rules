@@ -282,7 +282,7 @@ service cloud.firestore {
         && isValidProduct(incoming())
         && incoming().id == existing().id
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'colorStocks', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly([
             'name',
             'category',
