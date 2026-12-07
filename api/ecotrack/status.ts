@@ -242,14 +242,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
     try {
-      const upstream = await fetch(`${baseUrl}/api/v1/get/wilayas`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/json',
-        },
-        signal: controller.signal,
-      });
+      const upstream = await fetch(
+        `${baseUrl}/api/v1/get/wilayas?api_token=${encodeURIComponent(token)}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        }
+      );
       const rawText = await upstream.text();
       let json: unknown = null;
       try {

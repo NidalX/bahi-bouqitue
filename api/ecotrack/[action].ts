@@ -51,24 +51,31 @@ async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  const method = (req.method || 'GET').toUpperCase();
-  if (method !== 'GET' && method !== 'POST') {
-    sendJson(res, 405, { error: 'Method not allowed' });
-    return;
+  try {
+    const method = (req.method || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'POST') {
+      sendJson(res, 405, { error: 'Method not allowed' });
+      return;
+    }
+
+    const rawAction = req.query?.action;
+    const actionFromQuery = Array.isArray(rawAction) ? rawAction[0] : rawAction;
+    const urlAction = (req.url || '').split('?')[0].split('/').filter(Boolean).pop();
+    const actionOverride = (actionFromQuery || urlAction || '').trim() || undefined;
+
+    const body = method === 'POST' ? await readJsonBody(req) : {};
+    const result = await processEcotrackAction({
+      method,
+      authHeader: req.headers.authorization,
+      body,
+      actionOverride,
+    });
+
+    sendJson(res, result.status, result.body);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    sendJson(res, 500, {
+      error: `خطأ داخلي في خدمة EcoTrack: ${message.slice(0, 180)}`,
+    });
   }
-
-  const rawAction = req.query?.action;
-  const actionFromQuery = Array.isArray(rawAction) ? rawAction[0] : rawAction;
-  const urlAction = (req.url || '').split('?')[0].split('/').filter(Boolean).pop();
-  const actionOverride = (actionFromQuery || urlAction || '').trim() || undefined;
-
-  const body = method === 'POST' ? await readJsonBody(req) : {};
-  const result = await processEcotrackAction({
-    method,
-    authHeader: req.headers.authorization,
-    body,
-    actionOverride,
-  });
-
-  sendJson(res, result.status, result.body);
 }

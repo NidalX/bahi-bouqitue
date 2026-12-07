@@ -48,7 +48,7 @@ const CheckoutDrawer = lazy(() =>
 
 const PRODUCTS_CACHE_KEY = 'bahi_boutique_products_v1';
 const DELIVERY_CACHE_KEY = 'bahi_boutique_delivery_cache_v1';
-const DELIVERY_CACHE_TTL_MS = 15 * 60 * 1000;
+const DELIVERY_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 
 interface PublicStoreState {
   products: Product[];

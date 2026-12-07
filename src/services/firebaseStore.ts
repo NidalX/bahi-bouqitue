@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -15,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import { uploadBlobToCloudinary } from '../utils/cloudinary';
+import { buildCompactDeliveryBundle, hydrateWilayasFromBundle } from '../utils/deliveryBundle';
 import type {
   DeliveryOffice,
   MunicipalityOverride,
@@ -270,10 +272,11 @@ export function subscribePublicStoreData(
 
 export function subscribeAdminOrders(
   onUpdate: (orders: Order[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  maxOrders = 60
 ): Unsubscribe {
   return onSnapshot(
-    query(collection(db, 'orders'), orderBy('createdAt', 'desc')),
+    query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(maxOrders)),
     (snap) => {
       onUpdate(snap.docs.map((d) => ({ ...(d.data() as Order), id: d.id })));
     },
@@ -287,6 +290,96 @@ export function subscribeAdminOrders(
       }
     }
   );
+}
+
+export function subscribeAdminProducts(
+  onUpdate: (products: Product[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    collection(db, 'products'),
+    (snap) => {
+      onUpdate(sortProductsNewestFirst(snap.docs.map((d) => d.data() as Product)));
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'products');
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) {
+          onError(wrapped);
+        }
+      }
+    }
+  );
+}
+
+export async function fetchAdminDeliveryBundleFromFirestore(): Promise<{
+  offices: DeliveryOffice[];
+  wilayas: WilayaData[];
+  municipalityOverrides: MunicipalityOverride[];
+}> {
+  try {
+    const settingsSnap = await getDoc(doc(db, 'settings', 'store'));
+    if (settingsSnap.exists()) {
+      const settingsData = settingsSnap.data() as StoreSettings;
+      const bundle = settingsData?.deliveryCatalog;
+      if (bundle && bundle.wilayaRates && Object.keys(bundle.wilayaRates).length > 0) {
+        return {
+          offices: Array.isArray(bundle.offices) ? bundle.offices : [],
+          wilayas: hydrateWilayasFromBundle(bundle),
+          municipalityOverrides: Array.isArray(bundle.municipalityOverrides)
+            ? bundle.municipalityOverrides
+            : [],
+        };
+      }
+    }
+  } catch {
+    // Fall back to collection query below
+  }
+
+  const full = await fetchDeliveryConfigFromFirestore();
+  if (full.wilayas.length > 0 || full.offices.length > 0) {
+    try {
+      const deliveryCatalog = buildCompactDeliveryBundle({
+        offices: full.offices,
+        wilayas: full.wilayas,
+        municipalityOverrides: full.municipalityOverrides,
+      });
+      await setDoc(doc(db, 'settings', 'store'), { deliveryCatalog }, { merge: true });
+    } catch {
+      // Non-fatal cache sync error
+    }
+  }
+  return full;
+}
+
+export async function fetchAdminSocialsFromFirestore(): Promise<SocialChannel[]> {
+  try {
+    const settingsSnap = await getDoc(doc(db, 'settings', 'store'));
+    if (settingsSnap.exists()) {
+      const settingsData = settingsSnap.data() as StoreSettings;
+      if (Array.isArray(settingsData?.socialsCatalog) && settingsData.socialsCatalog.length > 0) {
+        return settingsData.socialsCatalog;
+      }
+    }
+  } catch {
+    // Fall back to collection query below
+  }
+
+  try {
+    const socSnap = await getDocs(collection(db, 'socials'));
+    const list = socSnap.docs.map((d) => d.data() as SocialChannel);
+    if (list.length > 0) {
+      try {
+        await setDoc(doc(db, 'settings', 'store'), { socialsCatalog: list }, { merge: true });
+      } catch {
+        // Non-fatal cache sync error
+      }
+    }
+    return list;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'socials');
+  }
 }
 
 export function subscribeAdminAllCollections(
@@ -655,6 +748,13 @@ export async function saveDeliveryConfigToFirestore(params: {
       });
     }
     await batch1.commit();
+
+    const deliveryCatalog = buildCompactDeliveryBundle({
+      offices,
+      wilayas,
+      municipalityOverrides,
+    });
+    await setDoc(doc(db, 'settings', 'store'), { deliveryCatalog }, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'wilayas');
   }
@@ -672,18 +772,22 @@ export async function saveSocialsToFirestore(
         batch.delete(doc(db, 'socials', oldId));
       }
     }
+    const cleanSocials: SocialChannel[] = [];
     for (const soc of socials) {
       const id = sanitizeId(soc.id);
-      batch.set(doc(db, 'socials', id), {
+      const item: SocialChannel = {
         id,
-        platform: String(soc.platform).slice(0, 32),
+        platform: String(soc.platform).slice(0, 32) as SocialChannel['platform'],
         label: String(soc.label).slice(0, 80),
         value: String(soc.value).slice(0, 200),
         url: String(soc.url || '').slice(0, 500),
         active: Boolean(soc.active),
-      });
+      };
+      cleanSocials.push(item);
+      batch.set(doc(db, 'socials', id), item);
     }
     await batch.commit();
+    await setDoc(doc(db, 'settings', 'store'), { socialsCatalog: cleanSocials }, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'socials');
   }

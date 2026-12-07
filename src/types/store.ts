@@ -114,12 +114,22 @@ export interface Order {
   ecotrackSentAt?: string;
 }
 
+export interface DeliveryCatalogBundle {
+  offices: DeliveryOffice[];
+  municipalityOverrides: MunicipalityOverride[];
+  wilayaRates: Record<string, Record<string, OfficeRate>>;
+  customMunicipalities?: Record<string, string[]>;
+  updatedAt: string;
+}
+
 export interface StoreSettings {
   storeName: string;
   migrationCompleted: boolean;
   migratedAt?: string;
   cloudinaryCloudName?: string;
   cloudinaryUploadPreset?: string;
+  deliveryCatalog?: DeliveryCatalogBundle;
+  socialsCatalog?: SocialChannel[];
   migrationCounts?: {
     products: number;
     orders: number;

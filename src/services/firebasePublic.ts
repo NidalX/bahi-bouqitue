@@ -5,9 +5,11 @@ import type {
   Order,
   Product,
   SocialChannel,
+  StoreSettings,
   WilayaData,
 } from '../types/store';
 import { isValidAlgerianMobile, normalizeAlgerianPhone } from '../utils/delivery';
+import { hydrateWilayasFromBundle } from '../utils/deliveryBundle';
 
 interface FirestoreRestValue {
   stringValue?: string;
@@ -158,6 +160,47 @@ async function runFirestorePublicQuery<T>(
   }
 }
 
+let cachedStoreSettingsPromise: {
+  expiresAt: number;
+  promise: Promise<StoreSettings | null>;
+} | null = null;
+
+async function fetchPublicStoreSettings(): Promise<StoreSettings | null> {
+  const now = Date.now();
+  if (cachedStoreSettingsPromise && cachedStoreSettingsPromise.expiresAt > now) {
+    return cachedStoreSettingsPromise.promise;
+  }
+
+  const loadPromise = (async (): Promise<StoreSettings | null> => {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId
+    )}/databases/${encodeURIComponent(
+      firebaseConfig.firestoreDatabaseId
+    )}/documents/settings/store?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`Firestore REST HTTP ${res.status}`);
+      const docJson = (await res.json()) as { fields?: Record<string, FirestoreRestValue> };
+      if (!docJson?.fields) return null;
+      return decodeFirestoreFields(docJson.fields) as unknown as StoreSettings;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+
+  cachedStoreSettingsPromise = {
+    expiresAt: now + 30_000,
+    promise: loadPromise,
+  };
+  return loadPromise;
+}
+
 async function loadSdkClient() {
   const [{ collection, doc, getDocs, query, setDoc, where }, { OperationType, db, handleFirestoreError }] =
     await Promise.all([import('firebase/firestore'), import('../firebase')]);
@@ -168,15 +211,15 @@ export async function fetchStorefrontCatalogFromFirestore(): Promise<{
   products: Product[];
   socials: SocialChannel[];
 }> {
-  const [prodRest, socRest] = await Promise.allSettled([
+  const [prodRest, settingsDoc] = await Promise.all([
     runFirestorePublicQuery<Product>('products', {
       fieldPath: 'published',
       value: true,
-    }),
-    runFirestorePublicQuery<SocialChannel>('socials', {
-      fieldPath: 'active',
-      value: true,
-    }),
+    }).then(
+      (value) => ({ status: 'fulfilled' as const, value }),
+      (reason) => ({ status: 'rejected' as const, reason })
+    ),
+    fetchPublicStoreSettings(),
   ]);
 
   let products: Product[];
@@ -198,19 +241,26 @@ export async function fetchStorefrontCatalogFromFirestore(): Promise<{
   }
 
   let socials: SocialChannel[] = [];
-  if (socRest.status === 'fulfilled') {
-    socials = socRest.value;
+  if (Array.isArray(settingsDoc?.socialsCatalog) && settingsDoc.socialsCatalog.length > 0) {
+    socials = settingsDoc.socialsCatalog.filter((s) => s.active !== false);
   } else {
     try {
-      const { collection, getDocs, query, where, db } = await loadSdkClient();
-      const socSnap = await withTimeout(
-        getDocs(query(collection(db, 'socials'), where('active', '==', true))),
-        4000,
-        'socials SDK timeout'
-      );
-      socials = socSnap.docs.map((d) => d.data() as SocialChannel);
+      socials = await runFirestorePublicQuery<SocialChannel>('socials', {
+        fieldPath: 'active',
+        value: true,
+      });
     } catch {
-      socials = [];
+      try {
+        const { collection, getDocs, query, where, db } = await loadSdkClient();
+        const socSnap = await withTimeout(
+          getDocs(query(collection(db, 'socials'), where('active', '==', true))),
+          4000,
+          'socials SDK timeout'
+        );
+        socials = socSnap.docs.map((d) => d.data() as SocialChannel);
+      } catch {
+        socials = [];
+      }
     }
   }
 
@@ -222,6 +272,20 @@ export async function fetchDeliveryMetaFromFirestore(): Promise<{
   wilayas: WilayaData[];
   municipalityOverrides: MunicipalityOverride[];
 }> {
+  const settingsDoc = await fetchPublicStoreSettings();
+  const bundle = settingsDoc?.deliveryCatalog;
+  if (bundle && bundle.wilayaRates && Object.keys(bundle.wilayaRates).length > 0) {
+    return {
+      offices: Array.isArray(bundle.offices)
+        ? bundle.offices.filter((o) => o.active !== false)
+        : [],
+      wilayas: hydrateWilayasFromBundle(bundle),
+      municipalityOverrides: Array.isArray(bundle.municipalityOverrides)
+        ? bundle.municipalityOverrides
+        : [],
+    };
+  }
+
   const [offRest, wilRest, ovrRest] = await Promise.allSettled([
     runFirestorePublicQuery<DeliveryOffice>('deliveryOffices', {
       fieldPath: 'active',

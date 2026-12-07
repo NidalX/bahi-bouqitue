@@ -1,8 +1,6 @@
 import { createVerify } from 'node:crypto';
-import { getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-import fs from 'fs';
-import path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
 
 const DEFAULT_PROJECT_ID = 'the-airfoil-0drm3';
 const DEFAULT_ECOTRACK_BASE_URL = 'https://world-express.ecotrack.dz';
@@ -68,13 +66,6 @@ function resolveProjectId(): string {
     // Use default project ID
   }
   return DEFAULT_PROJECT_ID;
-}
-
-function getFirebaseAdminApp(): App {
-  if (getApps().length > 0) {
-    return getApp();
-  }
-  return initializeApp({ projectId: resolveProjectId() });
 }
 
 let certsCache: { expiresAt: number; certs: Record<string, string> } | null = null;
@@ -178,13 +169,9 @@ export async function verifyAdminAuthorization(
 
   let decoded: VerifiedAdminClaims | null = null;
   try {
-    decoded = await getAuth(getFirebaseAdminApp()).verifyIdToken(idToken);
+    decoded = await verifyFirebaseJwtWithGoogleCerts(idToken, resolveProjectId());
   } catch {
-    try {
-      decoded = await verifyFirebaseJwtWithGoogleCerts(idToken, resolveProjectId());
-    } catch {
-      decoded = null;
-    }
+    decoded = null;
   }
 
   if (!decoded) {

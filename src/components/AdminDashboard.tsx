@@ -27,12 +27,14 @@ import { useFirebase } from '../context/FirebaseContext';
 import {
   deleteOrdersFromFirestore,
   deleteProductFromFirestore,
+  fetchAdminDeliveryBundleFromFirestore,
+  fetchAdminSocialsFromFirestore,
   saveDeliveryConfigToFirestore,
   saveOrderEcotrackInfoInFirestore,
   saveProductToFirestore,
   saveSocialsToFirestore,
-  subscribeAdminAllCollections,
   subscribeAdminOrders,
+  subscribeAdminProducts,
   updateOrderStatusInFirestore,
 } from '../services/firebaseStore';
 import type {
@@ -116,6 +118,7 @@ export function AdminDashboard({
 
   // Orders state
   const [orderFilter, setOrderFilter] = useState<OrderStatus | 'all'>('all');
+  const [orderLimit, setOrderLimit] = useState(60);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [showExportDeleteConfirm, setShowExportDeleteConfirm] = useState(false);
@@ -192,11 +195,20 @@ export function AdminDashboard({
   const [overrideHome, setOverrideHome] = useState('600');
   const [overrideDesk, setOverrideDesk] = useState('350');
 
+  const [deliveryLoaded, setDeliveryLoaded] = useState(false);
+  const [loadingDelivery, setLoadingDelivery] = useState(false);
+  const [savingDelivery, setSavingDelivery] = useState(false);
+  const [deliveryNotice, setDeliveryNotice] = useState('');
+
   // Socials state
   const [localSocials, setLocalSocials] = useState<SocialChannel[]>(socials);
   const [persistedSocialIds, setPersistedSocialIds] = useState<string[]>(() =>
     socials.map((s) => s.id)
   );
+  const [socialsLoaded, setSocialsLoaded] = useState(false);
+  const [loadingSocials, setLoadingSocials] = useState(false);
+  const [savingSocials, setSavingSocials] = useState(false);
+  const [socialsNotice, setSocialsNotice] = useState('');
   const [newSocialPlatform, setNewSocialPlatform] = useState<SocialPlatform>('telegram');
   const [newSocialLabel, setNewSocialLabel] = useState('');
   const [newSocialValue, setNewSocialValue] = useState('');
@@ -207,25 +219,29 @@ export function AdminDashboard({
   }, [products]);
 
   useEffect(() => {
+    if (deliveryLoaded) return;
     setLocalOffices(offices);
     if (offices.length > 0 && !offices.some((o) => o.id === selectedOfficeId)) {
       setSelectedOfficeId(offices[0].id);
     }
-  }, [offices, selectedOfficeId]);
+  }, [offices, selectedOfficeId, deliveryLoaded]);
 
   useEffect(() => {
+    if (deliveryLoaded) return;
     setLocalWilayas(wilayas);
-  }, [wilayas]);
+  }, [wilayas, deliveryLoaded]);
 
   useEffect(() => {
+    if (deliveryLoaded) return;
     setLocalOverrides(municipalityOverrides);
-  }, [municipalityOverrides]);
+  }, [municipalityOverrides, deliveryLoaded]);
 
   useEffect(() => {
+    if (socialsLoaded) return;
     setLocalSocials(socials);
-  }, [socials]);
+  }, [socials, socialsLoaded]);
 
-  // Attach Firestore Admin live listeners ONLY after authReady && isAdmin
+  // Attach bounded live listeners for Orders and Products ONLY (avoids reading 69 wilayas on every open)
   useEffect(() => {
     if (!authReady || !isAdmin) {
       return;
@@ -239,46 +255,45 @@ export function AdminDashboard({
         );
         setErrorBanner('');
       },
-      () => setErrorBanner('تعذر تحميل الطلبات من قاعدة البيانات، تأكد من اتصال الإنترنت')
+      () => setErrorBanner('تعذر تحميل الطلبات من قاعدة البيانات، تأكد من اتصال الإنترنت'),
+      orderLimit
     );
 
-    const unsubAll = subscribeAdminAllCollections((partial) => {
-      if (partial.products) {
-        setLocalProducts(partial.products);
+    const unsubProducts = subscribeAdminProducts(
+      (list) => {
+        setLocalProducts(list);
+      },
+      () => {
+        // Non-fatal fallback
       }
-      if (partial.offices && partial.offices.length > 0) {
-        setLocalOffices(partial.offices);
-      }
-      if (partial.wilayas && partial.wilayas.length > 0) {
-        setLocalWilayas(partial.wilayas);
-      }
-      if (partial.municipalityOverrides) {
-        setLocalOverrides(partial.municipalityOverrides);
-        setPersistedOverrideIds(partial.municipalityOverrides.map((o) => o.id));
-      }
-      if (partial.socials) {
-        setLocalSocials(partial.socials);
-        setPersistedSocialIds(partial.socials.map((s) => s.id));
-      }
-    });
+    );
 
     let active = true;
     getAuthToken()
-      .then((token) => {
-        if (!token || !active) return null;
-        return fetch('/api/ecotrack', {
+      .then(async (token) => {
+        if (!token || !active) return;
+        let res = await fetch('/api/ecotrack', {
           headers: { Authorization: `Bearer ${token}` },
         });
-      })
-      .then(async (res) => {
-        if (!res || !active) return;
-        const ct = res.headers.get('content-type') || '';
-        if (!ct.includes('application/json')) return;
-        const data = (await res.json()) as { configured?: boolean };
+        let ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) {
+          res = await fetch('/api/ecotrack/status', {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          ct = res.headers.get('content-type') || '';
+        }
+        if (!ct.includes('application/json') || !active) return;
+        const data = (await res.json()) as {
+          configured?: boolean;
+          verified?: boolean;
+          wilayasCount?: number;
+        };
         if (active) {
           setEcotrackCheck((prev) => ({
             ...prev,
             configured: Boolean(data.configured),
+            ...(typeof data.verified === 'boolean' ? { valid: data.verified } : {}),
+            ...(typeof data.wilayasCount === 'number' ? { wilayasCount: data.wilayasCount } : {}),
           }));
         }
       })
@@ -289,9 +304,71 @@ export function AdminDashboard({
     return () => {
       active = false;
       unsubOrders();
-      unsubAll();
+      unsubProducts();
     };
-  }, [authReady, isAdmin, getAuthToken]);
+  }, [authReady, isAdmin, getAuthToken, orderLimit]);
+
+  // Lazy-load Delivery settings & compact 69-wilaya bundle ONLY when opening the Delivery tab
+  useEffect(() => {
+    if (!authReady || !isAdmin || activeTab !== 'delivery' || deliveryLoaded) {
+      return;
+    }
+    let active = true;
+    setLoadingDelivery(true);
+    fetchAdminDeliveryBundleFromFirestore()
+      .then((res) => {
+        if (!active) return;
+        if (res.offices.length > 0) {
+          setLocalOffices(res.offices);
+        }
+        if (res.wilayas.length > 0) {
+          setLocalWilayas(res.wilayas);
+        }
+        setLocalOverrides(res.municipalityOverrides);
+        setPersistedOverrideIds(res.municipalityOverrides.map((o) => o.id));
+        setDeliveryLoaded(true);
+      })
+      .catch(() => {
+        if (active) {
+          setErrorBanner('تعذر تحميل إعدادات التوصيل من قاعدة البيانات');
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingDelivery(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [authReady, isAdmin, activeTab, deliveryLoaded]);
+
+  // Lazy-load Socials ONLY when opening the Socials tab
+  useEffect(() => {
+    if (!authReady || !isAdmin || activeTab !== 'socials' || socialsLoaded) {
+      return;
+    }
+    let active = true;
+    setLoadingSocials(true);
+    fetchAdminSocialsFromFirestore()
+      .then((list) => {
+        if (!active) return;
+        if (list.length > 0) {
+          setLocalSocials(list);
+          setPersistedSocialIds(list.map((s) => s.id));
+        }
+        setSocialsLoaded(true);
+      })
+      .catch(() => {
+        if (active) {
+          setErrorBanner('تعذر تحميل روابط التواصل من قاعدة البيانات');
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingSocials(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [authReady, isAdmin, activeTab, socialsLoaded]);
 
   // Orders handlers
   const filteredOrders = useMemo(() => {
@@ -324,7 +401,7 @@ export function AdminDashboard({
       if (!token) {
         throw new Error('يرجى إعادة تسجيل الدخول بحساب الإدارة');
       }
-      const res = await fetch('/api/ecotrack', {
+      let res = await fetch('/api/ecotrack', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -332,13 +409,25 @@ export function AdminDashboard({
         },
         body: JSON.stringify({ action: 'verify' }),
       });
-      const ct = res.headers.get('content-type') || '';
+      let ct = res.headers.get('content-type') || '';
       if (!ct.includes('application/json')) {
-        throw new Error('خدمة Ecotrack غير متاحة على الخادم حالياً');
+        res = await fetch('/api/ecotrack/status', {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        });
+        ct = res.headers.get('content-type') || '';
+      }
+      if (!ct.includes('application/json')) {
+        throw new Error(
+          `خدمة Ecotrack غير متاحة على هذا الخادم (HTTP ${res.status}) — تأكد من فتح اللوحة من رابط Vercel المحدّث.`
+        );
       }
       const data = (await res.json()) as {
         configured?: boolean;
         valid?: boolean;
+        verified?: boolean;
         wilayasCount?: number;
         message?: string;
         error?: string;
@@ -346,7 +435,7 @@ export function AdminDashboard({
       setEcotrackCheck({
         loading: false,
         configured: data.configured ?? false,
-        valid: Boolean(data.valid),
+        valid: Boolean(data.valid ?? data.verified),
         wilayasCount: data.wilayasCount,
         message: data.error || data.message,
       });
@@ -368,7 +457,7 @@ export function AdminDashboard({
       if (!token) {
         throw new Error('يرجى إعادة تسجيل الدخول بحساب الإدارة');
       }
-      const res = await fetch('/api/ecotrack', {
+      let res = await fetch('/api/ecotrack', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -396,9 +485,47 @@ export function AdminDashboard({
           },
         }),
       });
-      const ct = res.headers.get('content-type') || '';
+      let ct = res.headers.get('content-type') || '';
       if (!ct.includes('application/json')) {
-        throw new Error('خدمة Ecotrack غير متاحة على الخادم حالياً');
+        const totalQty = ord.items.reduce(
+          (sum, it) => sum + Math.max(1, Math.round(Number(it.quantity || 1))),
+          0
+        );
+        const productSummary = ord.items
+          .slice(0, 10)
+          .map(
+            (it) =>
+              `${it.productName} (${it.size}${it.color ? ` ${it.color}` : ''}) x${Math.max(1, it.quantity)}`
+          )
+          .join(' + ')
+          .slice(0, 250);
+        const communeName = (overrideCommune || ord.municipality || '').trim();
+        res = await fetch('/api/ecotrack/create', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            reference: ord.orderNumber,
+            customerName: ord.customerName,
+            customerPhone: ord.customerPhone,
+            wilayaCode: ord.wilayaCode,
+            commune: communeName,
+            address: ord.addressNote ? `${communeName} - ${ord.addressNote}` : communeName,
+            amount: ord.total,
+            productSummary: productSummary || 'ملابس رجالية - باهي بوتيك',
+            quantity: Math.max(1, totalQty),
+            deliveryType: ord.deliveryType,
+            remark: ord.addressNote || '',
+          }),
+        });
+        ct = res.headers.get('content-type') || '';
+      }
+      if (!ct.includes('application/json')) {
+        throw new Error(
+          `خدمة Ecotrack غير متاحة على هذا الخادم (HTTP ${res.status}) — تأكد من فتح اللوحة من رابط Vercel المحدّث.`
+        );
       }
       const data = (await res.json()) as {
         ok?: boolean;
@@ -994,6 +1121,10 @@ export function AdminDashboard({
   };
 
   const handleSaveDelivery = async () => {
+    if (savingDelivery) return;
+    setSavingDelivery(true);
+    setDeliveryNotice('');
+    setErrorBanner('');
     try {
       await saveDeliveryConfigToFirestore({
         offices: localOffices,
@@ -1002,8 +1133,11 @@ export function AdminDashboard({
         existingOverrideIds: persistedOverrideIds,
       });
       setPersistedOverrideIds(localOverrides.map((o) => o.id));
+      setDeliveryNotice('تم حفظ أسعار التوصيل وضغط بيانات الولايات لتقليل استهلاك القراءات.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'تعذر حفظ إعدادات التوصيل');
+    } finally {
+      setSavingDelivery(false);
     }
   };
 
@@ -1025,11 +1159,18 @@ export function AdminDashboard({
   };
 
   const handleSaveSocials = async () => {
+    if (savingSocials) return;
+    setSavingSocials(true);
+    setSocialsNotice('');
+    setErrorBanner('');
     try {
       await saveSocialsToFirestore(localSocials, persistedSocialIds);
       setPersistedSocialIds(localSocials.map((s) => s.id));
+      setSocialsNotice('تم حفظ روابط التواصل بنجاح.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'تعذر حفظ روابط التواصل');
+    } finally {
+      setSavingSocials(false);
     }
   };
 
@@ -1755,6 +1896,18 @@ export function AdminDashboard({
                         </tbody>
                       </table>
                     </div>
+
+                    {orders.length >= orderLimit && (
+                      <div className="p-4 border-t border-black/8 flex justify-center bg-[#FAF9F7]/50">
+                        <button
+                          type="button"
+                          onClick={() => setOrderLimit((prev) => prev + 60)}
+                          className="rounded-lg border border-black/15 bg-white px-4 py-2 text-xs font-semibold text-[#141518] hover:bg-black/5 transition-colors cursor-pointer"
+                        >
+                          تحميل طلبات أقدم
+                        </button>
+                      </div>
+                    )}
                   </>
                 )}
               </div>
@@ -2395,13 +2548,29 @@ export function AdminDashboard({
                 </div>
                 <button
                   type="button"
+                  disabled={savingDelivery || loadingDelivery}
                   onClick={handleSaveDelivery}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#141518] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#272930]"
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#141518] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#272930] disabled:opacity-60"
                 >
                   <Save className="h-4 w-4" />
-                  <span>حفظ جميع أسعار التوصيل</span>
+                  <span>
+                    {savingDelivery ? 'جاري الحفظ...' : 'حفظ جميع أسعار التوصيل'}
+                  </span>
                 </button>
               </div>
+
+              {loadingDelivery && (
+                <div className="rounded-xl bg-white border border-black/8 px-4 py-3 text-xs font-semibold text-[#4A4C52] flex items-center gap-2">
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  <span>جاري تحميل أسعار التوصيل...</span>
+                </div>
+              )}
+
+              {deliveryNotice && (
+                <div className="rounded-xl bg-[#F2F7F4] border border-[#1E6F4E]/25 px-4 py-2.5 text-xs font-semibold text-[#1E6F4E]">
+                  {deliveryNotice}
+                </div>
+              )}
 
               <div className="rounded-xl bg-white border border-black/8 p-5 space-y-4">
                 <h3 className="text-sm font-bold">1. مكاتب التوصيل المتعاقد معها</h3>
@@ -2734,13 +2903,27 @@ export function AdminDashboard({
                 </div>
                 <button
                   type="button"
+                  disabled={savingSocials || loadingSocials}
                   onClick={handleSaveSocials}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#141518] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#272930]"
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#141518] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#272930] disabled:opacity-60"
                 >
                   <Save className="h-4 w-4" />
-                  <span>حفظ روابط التواصل</span>
+                  <span>{savingSocials ? 'جاري الحفظ...' : 'حفظ روابط التواصل'}</span>
                 </button>
               </div>
+
+              {loadingSocials && (
+                <div className="rounded-xl bg-white border border-black/8 px-4 py-3 text-xs font-semibold text-[#4A4C52] flex items-center gap-2">
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  <span>جاري تحميل روابط التواصل...</span>
+                </div>
+              )}
+
+              {socialsNotice && (
+                <div className="rounded-xl bg-[#F2F7F4] border border-[#1E6F4E]/25 px-4 py-2.5 text-xs font-semibold text-[#1E6F4E]">
+                  {socialsNotice}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 gap-3">
                 {localSocials.map((soc) => (
