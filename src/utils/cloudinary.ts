@@ -3,6 +3,28 @@ import type { StoreSettings } from '../types/store';
 const CLOUD_NAME_STORAGE_KEY = 'bahi_cloudinary_cloud_name';
 const UPLOAD_PRESET_STORAGE_KEY = 'bahi_cloudinary_upload_preset';
 
+export function optimizeImageUrl(url?: string, maxWidth = 720): string {
+  const clean = String(url || '').trim();
+  if (!clean) return '';
+  if (!clean.includes('res.cloudinary.com') || !clean.includes('/image/upload/')) {
+    return clean;
+  }
+  const marker = '/image/upload/';
+  const idx = clean.indexOf(marker);
+  const rest = clean.slice(idx + marker.length);
+  if (
+    rest.startsWith('f_auto') ||
+    rest.startsWith('q_auto') ||
+    rest.startsWith('w_') ||
+    rest.includes('/f_auto') ||
+    rest.includes('/w_')
+  ) {
+    return clean;
+  }
+  const w = Math.max(120, Math.round(maxWidth));
+  return `${clean.slice(0, idx + marker.length)}f_auto,q_auto,w_${w},c_limit/${rest}`;
+}
+
 export interface CloudinaryConfig {
   cloudName: string;
   uploadPreset: string;

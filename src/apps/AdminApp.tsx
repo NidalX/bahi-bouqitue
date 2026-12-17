@@ -1,69 +1,22 @@
-import { useEffect, useMemo, useState } from 'react';
 import { AdminDashboard } from '../components/AdminDashboard';
-import { buildInitialStoreData } from '../data/initialStore';
-import type {
-  DeliveryOffice,
-  MunicipalityOverride,
-  Product,
-  SocialChannel,
-  WilayaData,
-} from '../types/store';
-
-interface StorePayload {
-  products: Product[];
-  offices: DeliveryOffice[];
-  wilayas: WilayaData[];
-  municipalityOverrides: MunicipalityOverride[];
-  socials: SocialChannel[];
-}
+import { DEFAULT_DELIVERY_OFFICES, DEFAULT_SOCIALS } from '../data/storeDefaults';
 
 interface AdminAppProps {
   onNavigateStore: () => void;
 }
 
+const EMPTY_WILAYAS: never[] = [];
+const EMPTY_PRODUCTS: never[] = [];
+const EMPTY_OVERRIDES: never[] = [];
+
 export function AdminApp({ onNavigateStore }: AdminAppProps) {
-  const initial = useMemo(() => buildInitialStoreData(), []);
-  const [fallbackData, setFallbackData] = useState<StorePayload>({
-    products: initial.products,
-    offices: initial.offices,
-    wilayas: initial.wilayas,
-    municipalityOverrides: initial.municipalityOverrides,
-    socials: initial.socials,
-  });
-
-  useEffect(() => {
-    let active = true;
-    fetch('/api/store')
-      .then((res) => {
-        const ct = res.headers.get('content-type') || '';
-        return res.ok && ct.includes('application/json') ? res.json() : null;
-      })
-      .then((data: StorePayload | null) => {
-        if (active && data && Array.isArray(data.products)) {
-          setFallbackData({
-            products: data.products,
-            offices: data.offices,
-            wilayas: data.wilayas,
-            municipalityOverrides: data.municipalityOverrides || [],
-            socials: data.socials,
-          });
-        }
-      })
-      .catch(() => {
-        // Fallback already initialized
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
   return (
     <AdminDashboard
-      products={fallbackData.products}
-      offices={fallbackData.offices}
-      wilayas={fallbackData.wilayas}
-      municipalityOverrides={fallbackData.municipalityOverrides}
-      socials={fallbackData.socials}
+      products={EMPTY_PRODUCTS}
+      offices={DEFAULT_DELIVERY_OFFICES}
+      wilayas={EMPTY_WILAYAS}
+      municipalityOverrides={EMPTY_OVERRIDES}
+      socials={DEFAULT_SOCIALS}
       onClose={onNavigateStore}
     />
   );

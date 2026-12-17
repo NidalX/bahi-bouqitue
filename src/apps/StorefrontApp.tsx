@@ -48,6 +48,8 @@ const CheckoutDrawer = lazy(() =>
 
 const PRODUCTS_CACHE_KEY = 'bahi_boutique_products_v1';
 const DELIVERY_CACHE_KEY = 'bahi_boutique_delivery_cache_v1';
+const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
+const DELIVERY_CACHE_TTL_MS = 60 * 60 * 1000;
 
 interface PublicStoreState {
   products: Product[];
@@ -101,14 +103,34 @@ export function StorefrontApp() {
     socials: DEFAULT_SOCIALS,
   }));
 
-  const [firestoreSnap, setFirestoreSnap] = useState<Partial<PublicStoreState>>(() => {
+  const initialCacheRef = useRef<{
+    snap: Partial<PublicStoreState>;
+    catalogCachedAt: number;
+    deliveryCachedAt: number;
+  } | null>(null);
+
+  if (initialCacheRef.current === null) {
     const snap: Partial<PublicStoreState> = {};
+    let catalogCachedAt = 0;
+    let deliveryCachedAt = 0;
     try {
       const cachedProds = localStorage.getItem(PRODUCTS_CACHE_KEY);
       if (cachedProds) {
-        const parsed = JSON.parse(cachedProds) as Product[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          snap.products = parsed;
+        const parsed = JSON.parse(cachedProds) as
+          | Product[]
+          | { products?: Product[]; socials?: SocialChannel[]; cachedAt?: number };
+        if (Array.isArray(parsed)) {
+          if (parsed.length > 0) {
+            snap.products = parsed;
+          }
+        } else if (parsed && Array.isArray(parsed.products) && parsed.products.length > 0) {
+          snap.products = parsed.products;
+          if (Array.isArray(parsed.socials) && parsed.socials.length > 0) {
+            snap.socials = parsed.socials;
+          }
+          if (typeof parsed.cachedAt === 'number') {
+            catalogCachedAt = parsed.cachedAt;
+          }
         }
       }
       const cachedMetaRaw = localStorage.getItem(DELIVERY_CACHE_KEY);
@@ -123,20 +145,27 @@ export function StorefrontApp() {
           snap.offices = parsedMeta.offices;
           snap.wilayas = parsedMeta.wilayas;
           snap.municipalityOverrides = parsedMeta.municipalityOverrides || [];
+          if (typeof parsedMeta.cachedAt === 'number') {
+            deliveryCachedAt = parsedMeta.cachedAt;
+          }
         }
       }
     } catch {
       // Ignore storage read errors
     }
-    return snap;
-  });
+    initialCacheRef.current = { snap, catalogCachedAt, deliveryCachedAt };
+  }
+
+  const [firestoreSnap, setFirestoreSnap] = useState<Partial<PublicStoreState>>(
+    () => initialCacheRef.current!.snap
+  );
 
   const [catalogLoading, setCatalogLoading] = useState<boolean>(
     () => firestoreSnap.products === undefined
   );
   const [catalogError, setCatalogError] = useState<boolean>(false);
   const [selectedSizeFilter, setSelectedSizeFilter] = useState<SizeKey | 'الكل'>('الكل');
-  const [visibleProductCount, setVisibleProductCount] = useState(24);
+  const [visibleProductCount, setVisibleProductCount] = useState(12);
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
       const saved = localStorage.getItem('bahi_boutique_cart');
@@ -157,55 +186,93 @@ export function StorefrontApp() {
   const [drawerInitialView, setDrawerInitialView] = useState<'cart' | 'checkout'>('cart');
 
   const deliverySectionRef = useRef<HTMLDivElement | null>(null);
-  const deliveryFetchedRef = useRef(false);
+  const catalogCachedAtRef = useRef(initialCacheRef.current!.catalogCachedAt);
+  const deliveryCachedAtRef = useRef(initialCacheRef.current!.deliveryCachedAt);
+  const deliveryFetchedRef = useRef(
+    Boolean(
+      initialCacheRef.current!.snap.wilayas &&
+        initialCacheRef.current!.snap.wilayas.length > 0 &&
+        initialCacheRef.current!.deliveryCachedAt > 0 &&
+        Date.now() - initialCacheRef.current!.deliveryCachedAt < DELIVERY_CACHE_TTL_MS
+    )
+  );
+  const deliveryInFlightRef = useRef<Promise<void> | null>(null);
   const mountedRef = useRef(true);
   const hasCachedProductsRef = useRef(Boolean(firestoreSnap.products && firestoreSnap.products.length > 0));
 
   const ensureDeliveryMetaLoaded = useCallback(async () => {
-    if (deliveryFetchedRef.current) return;
+    if (
+      deliveryFetchedRef.current &&
+      Date.now() - deliveryCachedAtRef.current < DELIVERY_CACHE_TTL_MS
+    ) {
+      return;
+    }
+    if (deliveryInFlightRef.current) {
+      return deliveryInFlightRef.current;
+    }
 
-    deliveryFetchedRef.current = true;
-    try {
-      const meta = await fetchDeliveryMetaFromFirestore();
-      if (meta.wilayas.length > 0 || meta.offices.length > 0) {
-        setFirestoreSnap((prev) => ({
-          ...prev,
-          offices: meta.offices,
-          wilayas: meta.wilayas,
-          municipalityOverrides: meta.municipalityOverrides,
-        }));
-        if (meta.wilayas.length > 0) {
-          try {
-            localStorage.setItem(
-              DELIVERY_CACHE_KEY,
-              JSON.stringify({ ...meta, cachedAt: Date.now() })
-            );
-          } catch {
-            // Ignore quota errors
+    const run = (async () => {
+      try {
+        const meta = await fetchDeliveryMetaFromFirestore();
+        if (meta.wilayas.length > 0 || meta.offices.length > 0) {
+          setFirestoreSnap((prev) => ({
+            ...prev,
+            offices: meta.offices,
+            wilayas: meta.wilayas,
+            municipalityOverrides: meta.municipalityOverrides,
+          }));
+          if (meta.wilayas.length > 0) {
+            const now = Date.now();
+            deliveryCachedAtRef.current = now;
+            deliveryFetchedRef.current = true;
+            try {
+              localStorage.setItem(
+                DELIVERY_CACHE_KEY,
+                JSON.stringify({ ...meta, cachedAt: now })
+              );
+            } catch {
+              // Ignore quota errors
+            }
+            return;
           }
-          return;
         }
+      } catch {
+        // Fall through to dynamic fallback
       }
-    } catch {
-      // Fall through to dynamic fallback
-    }
 
-    try {
-      const { buildInitialWilayas, DEFAULT_DELIVERY_OFFICES: FALLBACK_OFFICES } = await import(
-        '../data/algeriaWilayas'
-      );
-      const localWilayas = buildInitialWilayas();
-      setFallbackStore((prev) => ({
-        ...prev,
-        offices: prev.offices.length > 0 ? prev.offices : FALLBACK_OFFICES,
-        wilayas: prev.wilayas.length > 0 ? prev.wilayas : localWilayas,
-      }));
-    } catch {
-      deliveryFetchedRef.current = false;
-    }
+      try {
+        const { buildInitialWilayas, DEFAULT_DELIVERY_OFFICES: FALLBACK_OFFICES } = await import(
+          '../data/algeriaWilayas'
+        );
+        const localWilayas = buildInitialWilayas();
+        setFallbackStore((prev) => ({
+          ...prev,
+          offices: prev.offices.length > 0 ? prev.offices : FALLBACK_OFFICES,
+          wilayas: prev.wilayas.length > 0 ? prev.wilayas : localWilayas,
+        }));
+      } catch {
+        deliveryFetchedRef.current = false;
+      }
+    })();
+
+    deliveryInFlightRef.current = run.finally(() => {
+      deliveryInFlightRef.current = null;
+    });
+    return deliveryInFlightRef.current;
   }, []);
 
   const loadCatalog = useCallback(async (isManualRetry = false) => {
+    if (
+      !isManualRetry &&
+      hasCachedProductsRef.current &&
+      catalogCachedAtRef.current > 0 &&
+      Date.now() - catalogCachedAtRef.current < CATALOG_CACHE_TTL_MS
+    ) {
+      setCatalogLoading(false);
+      setCatalogError(false);
+      return;
+    }
+
     if (isManualRetry) {
       setCatalogError(false);
       setCatalogLoading(true);
@@ -215,6 +282,8 @@ export function StorefrontApp() {
       const catalog = await fetchStorefrontCatalogFromFirestore();
       if (!mountedRef.current) return;
 
+      const now = Date.now();
+      catalogCachedAtRef.current = now;
       hasCachedProductsRef.current = catalog.products.length > 0;
       setFirestoreSnap((prev) => ({
         ...prev,
@@ -223,12 +292,15 @@ export function StorefrontApp() {
       }));
       setCatalogLoading(false);
       setCatalogError(false);
-      void ensureDeliveryMetaLoaded();
 
       if (catalog.products.length > 0) {
         try {
           for (const limit of [60, 24, 12, 6]) {
-            const serialized = JSON.stringify(catalog.products.slice(0, limit));
+            const serialized = JSON.stringify({
+              products: catalog.products.slice(0, limit),
+              socials: catalog.socials,
+              cachedAt: now,
+            });
             if (serialized.length <= 2_500_000) {
               localStorage.setItem(PRODUCTS_CACHE_KEY, serialized);
               break;
@@ -278,7 +350,7 @@ export function StorefrontApp() {
         setCatalogError(true);
       }
     }
-  }, [ensureDeliveryMetaLoaded]);
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -717,7 +789,7 @@ export function StorefrontApp() {
                   type="button"
                   onClick={() => {
                     setSelectedSizeFilter('الكل');
-                    setVisibleProductCount(24);
+                    setVisibleProductCount(12);
                   }}
                   className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     selectedSizeFilter === 'الكل'
@@ -733,7 +805,7 @@ export function StorefrontApp() {
                     type="button"
                     onClick={() => {
                       setSelectedSizeFilter(s);
-                      setVisibleProductCount(24);
+                      setVisibleProductCount(12);
                     }}
                     className={`px-2.5 py-1.5 text-xs font-bold font-display rounded-md transition-colors whitespace-nowrap shrink-0 ${
                       selectedSizeFilter === s
@@ -823,7 +895,7 @@ export function StorefrontApp() {
                 <div className="flex justify-center">
                   <button
                     type="button"
-                    onClick={() => setVisibleProductCount((c) => c + 24)}
+                    onClick={() => setVisibleProductCount((c) => c + 12)}
                     className="rounded-lg border border-black/15 bg-white px-6 py-3 text-xs sm:text-sm font-bold text-[#141518] hover:bg-[#FAF9F7] transition-colors cursor-pointer"
                   >
                     عرض المزيد ({filteredProducts.length - visibleProductCount} قطعة متبقية)
@@ -906,7 +978,11 @@ export function StorefrontApp() {
               <a href="#collection" className="hover:text-white transition-colors">
                 التشكيلة
               </a>
-              <a href="#delivery" className="hover:text-white transition-colors">
+              <a
+                href="#delivery"
+                onClick={() => void ensureDeliveryMetaLoaded()}
+                className="hover:text-white transition-colors"
+              >
                 التوصيل
               </a>
               <a href="#contact" className="hover:text-white transition-colors">

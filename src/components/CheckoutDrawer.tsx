@@ -21,14 +21,16 @@ import type {
   WilayaData,
 } from '../types/store';
 import {
+  doesWilayaHaveAnyDelivery,
   formatDzd,
+  getAvailableOfficesForLocation,
   getOrderCooldownRemainingSeconds,
   getProductSizeStock,
-  getWilayaDeliveryAvailability,
   isValidAlgerianMobile,
   normalizeAlgerianPhone,
   resolveDeliveryFee,
 } from '../utils/delivery';
+import { optimizeImageUrl } from '../utils/cloudinary';
 
 interface CheckoutDrawerProps {
   isOpen: boolean;
@@ -159,8 +161,25 @@ export function CheckoutDrawer({
     [cartDetails]
   );
 
-  const effectiveOfficeId =
-    activeOffices.find((o) => o.id === officeId)?.id || activeOffices[0]?.id || 'worldexpress';
+  const availableOfficesForLocation = useMemo(
+    () =>
+      getAvailableOfficesForLocation({
+        wilaya: selectedWilaya,
+        municipality: effectiveMunicipality,
+        offices: activeOffices,
+        overrides,
+      }),
+    [selectedWilaya, effectiveMunicipality, activeOffices, overrides]
+  );
+
+  const effectiveOfficeId = useMemo(() => {
+    if (availableOfficesForLocation.length > 0) {
+      const match = availableOfficesForLocation.find((o) => o.office.id === officeId);
+      return match ? match.office.id : availableOfficesForLocation[0].office.id;
+    }
+    return activeOffices.find((o) => o.id === officeId)?.id || activeOffices[0]?.id || 'worldexpress';
+  }, [availableOfficesForLocation, activeOffices, officeId]);
+
   const effectiveOfficeName =
     activeOffices.find((o) => o.id === effectiveOfficeId)?.name || 'مكتب التوصيل';
 
@@ -180,6 +199,16 @@ export function CheckoutDrawer({
     overrides,
   });
 
+  const wilayaAvailability = useMemo(
+    () =>
+      doesWilayaHaveAnyDelivery({
+        wilaya: selectedWilaya,
+        offices: activeOffices,
+        overrides,
+      }),
+    [selectedWilaya, activeOffices, overrides]
+  );
+
   const homeOptionFee = homeOption.fee;
   const deskOptionFee = deskOption.fee;
   const homeAvailable = homeOption.available;
@@ -187,13 +216,10 @@ export function CheckoutDrawer({
   const anyAvailable = homeAvailable || deskAvailable;
 
   const alternativeAvailableOffices = useMemo(() => {
-    if (!selectedWilaya) return [];
-    return activeOffices.filter(
-      (o) =>
-        o.id !== effectiveOfficeId &&
-        getWilayaDeliveryAvailability(selectedWilaya, o.id).anyAvailable
-    );
-  }, [activeOffices, effectiveOfficeId, selectedWilaya]);
+    return availableOfficesForLocation
+      .filter((item) => item.office.id !== effectiveOfficeId)
+      .map((item) => item.office);
+  }, [availableOfficesForLocation, effectiveOfficeId]);
 
   useEffect(() => {
     if (!anyAvailable) return;
@@ -423,8 +449,10 @@ export function CheckoutDrawer({
                         className="flex items-center gap-3 p-3 sm:p-3.5"
                       >
                         <img
-                          src={item.product.image}
+                          src={optimizeImageUrl(item.product.image, 200)}
                           alt={item.product.name}
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className="h-14 w-14 sm:h-16 sm:w-16 rounded-lg object-contain bg-white border border-black/6 shrink-0"
                         />
@@ -501,7 +529,9 @@ export function CheckoutDrawer({
                       <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
                       <div className="space-y-1">
                         <p className="font-bold">
-                          عذراً، لا يوجد توصيل حالياً إلى ولاية {selectedWilaya.nameAr}
+                          {wilayaAvailability.anyAvailable && effectiveMunicipality
+                            ? `عذراً، لا يوجد توصيل حالياً إلى بلدية ${effectiveMunicipality} (${selectedWilaya.nameAr})`
+                            : `عذراً، لا يوجد توصيل حالياً إلى ولاية ${selectedWilaya.nameAr}`}
                           {alternativeAvailableOffices.length > 0
                             ? ` عبر مكتب ${effectiveOfficeName}`
                             : ''}
@@ -576,7 +606,11 @@ export function CheckoutDrawer({
                         <option value="">جاري تحميل الولايات...</option>
                       ) : (
                         filteredWilayas.map((w) => {
-                          const avail = getWilayaDeliveryAvailability(w, effectiveOfficeId);
+                          const avail = doesWilayaHaveAnyDelivery({
+                            wilaya: w,
+                            offices: activeOffices,
+                            overrides,
+                          });
                           let suffix = '';
                           if (!avail.anyAvailable) suffix = ' — لا يوجد توصيل';
                           else if (!avail.deskAvailable) suffix = ' — منزل فقط';
@@ -592,7 +626,9 @@ export function CheckoutDrawer({
                     </select>
                     {wilayas.length > 0 && selectedWilaya && !anyAvailable && (
                       <p className="text-xs font-semibold text-[#9B1C1C]">
-                        لا يوجد توصيل إلى ولاية {selectedWilaya.nameAr} — لا يمكن إرسال طلب لهذه الولاية.
+                        {wilayaAvailability.anyAvailable && effectiveMunicipality
+                          ? `لا يوجد توصيل إلى بلدية ${effectiveMunicipality} — يمكنك اختيار بلدية أخرى.`
+                          : `لا يوجد توصيل إلى ولاية ${selectedWilaya.nameAr} — لا يمكن إرسال طلب لهذه الولاية.`}
                       </p>
                     )}
                   </div>
@@ -603,7 +639,7 @@ export function CheckoutDrawer({
                       <select
                         value={municipalitySelect}
                         onChange={(e) => setMunicipalitySelect(e.target.value)}
-                        disabled={!anyAvailable || wilayas.length === 0}
+                        disabled={!wilayaAvailability.anyAvailable || wilayas.length === 0}
                         className="w-full h-11 rounded-lg border border-black/15 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {(selectedWilaya?.municipalities || []).map((m, idx) => (
@@ -614,7 +650,7 @@ export function CheckoutDrawer({
                         <option value="__custom__">أخرى (كتابة اسم البلدية يدوياً)</option>
                       </select>
                     </label>
-                    {municipalitySelect === '__custom__' && anyAvailable && (
+                    {municipalitySelect === '__custom__' && wilayaAvailability.anyAvailable && (
                       <input
                         type="text"
                         value={customMunicipality}
@@ -626,17 +662,42 @@ export function CheckoutDrawer({
                   </div>
 
                   <label className="block space-y-1">
-                    <span className="text-xs font-semibold text-[#3C3E44]">مكتب التوصيل *</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#3C3E44]">مكتب التوصيل *</span>
+                      {availableOfficesForLocation.length > 1 && (
+                        <span className="text-[11px] font-semibold text-[#946B3B]">
+                          تتوفر {availableOfficesForLocation.length} مكاتب لهذه البلدية
+                        </span>
+                      )}
+                    </div>
                     <select
                       value={effectiveOfficeId}
                       onChange={(e) => setOfficeId(e.target.value)}
-                      className="w-full h-11 rounded-lg border border-black/15 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none"
+                      disabled={availableOfficesForLocation.length === 0}
+                      className="w-full h-11 rounded-lg border border-black/15 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none disabled:opacity-50"
                     >
-                      {activeOffices.map((o) => (
-                        <option key={o.id} value={o.id}>
-                          {o.name}
-                        </option>
-                      ))}
+                      {availableOfficesForLocation.length > 0 ? (
+                        availableOfficesForLocation.map((item) => {
+                          const parts = [
+                            item.homeAvailable ? `منزل: ${formatDzd(item.homeFee)}` : '',
+                            item.deskAvailable ? `مكتب: ${formatDzd(item.deskFee)}` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ');
+                          return (
+                            <option key={item.office.id} value={item.office.id}>
+                              {item.office.name}
+                              {parts ? ` (${parts})` : ''}
+                            </option>
+                          );
+                        })
+                      ) : (
+                        activeOffices.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.name}
+                          </option>
+                        ))
+                      )}
                     </select>
                   </label>
 
@@ -693,8 +754,12 @@ export function CheckoutDrawer({
                         {(!homeAvailable || !deskAvailable) && (
                           <p className="text-[11px] text-[#946B3B] font-semibold">
                             {!deskAvailable
-                              ? 'ملاحظة: خدمة الاستلام من المكتب غير متوفرة حالياً في هذه الولاية؛ يتوفر التوصيل للمنزل فقط.'
-                              : 'ملاحظة: التوصيل للمنزل غير متوفر حالياً في هذه الولاية؛ يتوفر الاستلام من المكتب فقط.'}
+                              ? `ملاحظة: خدمة الاستلام من المكتب غير متوفرة حالياً في هذه ${
+                                  homeOption.isOverride || deskOption.isOverride ? 'البلدية' : 'الولاية'
+                                }؛ يتوفر التوصيل للمنزل فقط.`
+                              : `ملاحظة: التوصيل للمنزل غير متوفر حالياً في هذه ${
+                                  homeOption.isOverride || deskOption.isOverride ? 'البلدية' : 'الولاية'
+                                }؛ يتوفر الاستلام من المكتب فقط.`}
                           </p>
                         )}
                         {isOverride && (

@@ -1,5 +1,6 @@
 import { ArrowLeft, CheckCircle2, ShoppingBag, X } from 'lucide-react';
 import type { Product, SizeKey } from '../types/store';
+import { optimizeImageUrl } from '../utils/cloudinary';
 import { formatDzd } from '../utils/delivery';
 
 interface CartChoiceModalProps {
@@ -51,8 +52,10 @@ export function CartChoiceModal({
 
         <div className="flex items-center gap-3 sm:gap-4 rounded-xl bg-[#F6F6F4] p-3 sm:p-3.5 border border-black/6">
           <img
-            src={addedItem.product.image}
+            src={optimizeImageUrl(addedItem.product.image, 200)}
             alt={addedItem.product.name}
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             className="h-14 w-14 sm:h-16 sm:w-16 rounded-lg object-contain bg-white border border-black/6 shrink-0"
           />

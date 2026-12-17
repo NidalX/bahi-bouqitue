@@ -9,6 +9,7 @@ import {
   getProductSizeStock,
   getTotalProductStock,
 } from '../utils/delivery';
+import { optimizeImageUrl } from '../utils/cloudinary';
 
 interface ProductCardProps {
   product: Product;
@@ -38,6 +39,7 @@ export function ProductCard({
   const canSwipe = hasMultipleImages;
 
   const [activeImageIdx, setActiveImageIdx] = useState(0);
+  const [loadedSlides, setLoadedSlides] = useState<Record<number, boolean>>({ 0: true });
   const [failedImages, setFailedImages] = useState<Record<number, boolean>>({});
   const [dragOffsetPx, setDragOffsetPx] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
@@ -64,6 +66,7 @@ export function ProductCard({
 
   useEffect(() => {
     setActiveImageIdx(0);
+    setLoadedSlides({ 0: true });
     setFailedImages({});
     setDragOffsetPx(0);
     setIsDragging(false);
@@ -84,14 +87,12 @@ export function ProductCard({
     }
   }, [activeImageIdx, images.length]);
 
-  // Automatically advance to the next image every 5 seconds
   useEffect(() => {
-    if (!hasMultipleImages || isDragging) return;
-    const timer = window.setInterval(() => {
-      setActiveImageIdx((prev) => (prev + 1) % images.length);
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [hasMultipleImages, images.length, isDragging, activeImageIdx]);
+    setLoadedSlides((prev) => {
+      if (prev[activeImageIdx]) return prev;
+      return { ...prev, [activeImageIdx]: true };
+    });
+  }, [activeImageIdx]);
 
   useEffect(() => {
     if (availableColors.length === 0) {
@@ -239,35 +240,46 @@ export function ProductCard({
                 : 'translateX(0)',
             }}
           >
-            {displayedImages.map((imgUrl, idx) => (
-              <div
-                key={`${imgUrl}-${idx}`}
-                className="h-full w-full shrink-0 flex items-center justify-center"
-              >
-                {!failedImages[idx] ? (
-                  <img
-                    src={imgUrl}
-                    alt={`${product.name} ${displayedImages.length > 1 ? idx + 1 : ''}`}
-                    draggable={false}
-                    loading={prioritizeImage && idx === 0 ? 'eager' : 'lazy'}
-                    decoding="async"
-                    fetchPriority={prioritizeImage && idx === 0 ? 'high' : 'auto'}
-                    referrerPolicy="no-referrer"
-                    onError={() =>
-                      setFailedImages((prev) => ({ ...prev, [idx]: true }))
-                    }
-                    className={`h-full w-full object-contain ${
-                      !canSwipe ? 'transition-transform duration-300 group-hover:scale-[1.02]' : ''
-                    }`}
-                  />
-                ) : (
+            {displayedImages.map((imgUrl, idx) => {
+              const shouldRenderImage = Boolean(
+                loadedSlides[idx] ||
+                  idx === activeImageIdx ||
+                  (isDragging && Math.abs(idx - activeImageIdx) <= 1)
+              );
+              return (
+                <div
+                  key={`${imgUrl}-${idx}`}
+                  className="h-full w-full shrink-0 flex items-center justify-center"
+                >
+                  {!failedImages[idx] ? (
+                    shouldRenderImage ? (
+                      <img
+                        src={optimizeImageUrl(imgUrl, 720)}
+                        alt={`${product.name} ${displayedImages.length > 1 ? idx + 1 : ''}`}
+                        draggable={false}
+                        loading={prioritizeImage && idx === 0 ? 'eager' : 'lazy'}
+                        decoding="async"
+                        fetchPriority={prioritizeImage && idx === 0 ? 'high' : 'auto'}
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setFailedImages((prev) => ({ ...prev, [idx]: true }))
+                        }
+                        className={`h-full w-full object-contain ${
+                          !canSwipe ? 'transition-transform duration-300 group-hover:scale-[1.02]' : ''
+                        }`}
+                      />
+                    ) : (
+                      <div className="h-full w-full bg-[#F7F7F5]" />
+                    )
+                  ) : (
                   <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#ECECE8] to-[#DFDFD9] text-[#5C5E64] p-6 text-center">
                     <Shirt className="h-10 w-10 stroke-[1.5]" />
                     <span className="text-sm font-medium text-[#141518]">{product.name}</span>
                   </div>
-                )}
-              </div>
-            ))}
+                  )}
+                </div>
+              );
+            })}
           </div>
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#ECECE8] to-[#DFDFD9] text-[#5C5E64] p-6 text-center">

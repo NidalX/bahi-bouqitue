@@ -97,7 +97,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 
 async function runFirestorePublicQuery<T>(
   collectionId: string,
-  boolFilter?: { fieldPath: string; value: boolean }
+  boolFilter?: { fieldPath: string; value: boolean },
+  limitCount?: number
 ): Promise<T[]> {
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     firebaseConfig.projectId
@@ -116,6 +117,9 @@ async function runFirestorePublicQuery<T>(
         value: { booleanValue: boolFilter.value },
       },
     };
+  }
+  if (typeof limitCount === 'number' && limitCount > 0) {
+    structuredQuery.limit = Math.floor(limitCount);
   }
 
   const recaptchaSiteKey = String(
@@ -195,42 +199,58 @@ async function fetchPublicStoreSettings(): Promise<StoreSettings | null> {
   })();
 
   cachedStoreSettingsPromise = {
-    expiresAt: now + 30_000,
+    expiresAt: now + 5 * 60_000,
     promise: loadPromise,
   };
   return loadPromise;
 }
 
 async function loadSdkClient() {
-  const [{ collection, doc, getDocs, query, setDoc, where }, { OperationType, db, handleFirestoreError }] =
-    await Promise.all([import('firebase/firestore'), import('../firebase')]);
-  return { collection, doc, getDocs, query, setDoc, where, OperationType, db, handleFirestoreError };
+  const [
+    { collection, doc, getDocs, limit, query, setDoc, where },
+    { OperationType, db, handleFirestoreError },
+  ] = await Promise.all([import('firebase/firestore'), import('../firebase')]);
+  return { collection, doc, getDocs, limit, query, setDoc, where, OperationType, db, handleFirestoreError };
 }
 
 export async function fetchStorefrontCatalogFromFirestore(): Promise<{
   products: Product[];
   socials: SocialChannel[];
 }> {
-  const [prodRest, settingsDoc] = await Promise.all([
-    runFirestorePublicQuery<Product>('products', {
-      fieldPath: 'published',
-      value: true,
-    }).then(
+  const [prodRest, socRest] = await Promise.all([
+    runFirestorePublicQuery<Product>(
+      'products',
+      {
+        fieldPath: 'published',
+        value: true,
+      },
+      100
+    ).then(
       (value) => ({ status: 'fulfilled' as const, value }),
       (reason) => ({ status: 'rejected' as const, reason })
     ),
-    fetchPublicStoreSettings(),
+    runFirestorePublicQuery<SocialChannel>(
+      'socials',
+      {
+        fieldPath: 'active',
+        value: true,
+      },
+      25
+    ).then(
+      (value) => ({ status: 'fulfilled' as const, value }),
+      (reason) => ({ status: 'rejected' as const, reason })
+    ),
   ]);
 
   let products: Product[];
   if (prodRest.status === 'fulfilled') {
     products = sortProductsNewestFirst(prodRest.value);
   } else {
-    const { collection, getDocs, query, where, OperationType, db, handleFirestoreError } =
+    const { collection, getDocs, limit, query, where, OperationType, db, handleFirestoreError } =
       await loadSdkClient();
     try {
       const prodSnap = await withTimeout(
-        getDocs(query(collection(db, 'products'), where('published', '==', true))),
+        getDocs(query(collection(db, 'products'), where('published', '==', true), limit(100))),
         6000,
         'products SDK timeout'
       );
@@ -241,26 +261,19 @@ export async function fetchStorefrontCatalogFromFirestore(): Promise<{
   }
 
   let socials: SocialChannel[] = [];
-  if (Array.isArray(settingsDoc?.socialsCatalog) && settingsDoc.socialsCatalog.length > 0) {
-    socials = settingsDoc.socialsCatalog.filter((s) => s.active !== false);
+  if (socRest.status === 'fulfilled') {
+    socials = socRest.value;
   } else {
     try {
-      socials = await runFirestorePublicQuery<SocialChannel>('socials', {
-        fieldPath: 'active',
-        value: true,
-      });
+      const { collection, getDocs, limit, query, where, db } = await loadSdkClient();
+      const socSnap = await withTimeout(
+        getDocs(query(collection(db, 'socials'), where('active', '==', true), limit(25))),
+        4000,
+        'socials SDK timeout'
+      );
+      socials = socSnap.docs.map((d) => d.data() as SocialChannel);
     } catch {
-      try {
-        const { collection, getDocs, query, where, db } = await loadSdkClient();
-        const socSnap = await withTimeout(
-          getDocs(query(collection(db, 'socials'), where('active', '==', true))),
-          4000,
-          'socials SDK timeout'
-        );
-        socials = socSnap.docs.map((d) => d.data() as SocialChannel);
-      } catch {
-        socials = [];
-      }
+      socials = [];
     }
   }
 
@@ -287,12 +300,16 @@ export async function fetchDeliveryMetaFromFirestore(): Promise<{
   }
 
   const [offRest, wilRest, ovrRest] = await Promise.allSettled([
-    runFirestorePublicQuery<DeliveryOffice>('deliveryOffices', {
-      fieldPath: 'active',
-      value: true,
-    }),
-    runFirestorePublicQuery<WilayaData>('wilayas'),
-    runFirestorePublicQuery<MunicipalityOverride>('municipalityOverrides'),
+    runFirestorePublicQuery<DeliveryOffice>(
+      'deliveryOffices',
+      {
+        fieldPath: 'active',
+        value: true,
+      },
+      30
+    ),
+    runFirestorePublicQuery<WilayaData>('wilayas', undefined, 75),
+    runFirestorePublicQuery<MunicipalityOverride>('municipalityOverrides', undefined, 2000),
   ]);
 
   let offices: DeliveryOffice[];
@@ -300,9 +317,9 @@ export async function fetchDeliveryMetaFromFirestore(): Promise<{
     offices = offRest.value;
   } else {
     try {
-      const { collection, getDocs, query, where, db } = await loadSdkClient();
+      const { collection, getDocs, limit, query, where, db } = await loadSdkClient();
       const offSnap = await withTimeout(
-        getDocs(query(collection(db, 'deliveryOffices'), where('active', '==', true))),
+        getDocs(query(collection(db, 'deliveryOffices'), where('active', '==', true), limit(30))),
         5000,
         'deliveryOffices SDK timeout'
       );
@@ -316,10 +333,11 @@ export async function fetchDeliveryMetaFromFirestore(): Promise<{
   if (wilRest.status === 'fulfilled') {
     wilayas = wilRest.value.sort((a, b) => a.code.localeCompare(b.code));
   } else {
-    const { collection, getDocs, OperationType, db, handleFirestoreError } = await loadSdkClient();
+    const { collection, getDocs, limit, query, OperationType, db, handleFirestoreError } =
+      await loadSdkClient();
     try {
       const wilSnap = await withTimeout(
-        getDocs(collection(db, 'wilayas')),
+        getDocs(query(collection(db, 'wilayas'), limit(75))),
         5500,
         'wilayas SDK timeout'
       );
@@ -336,9 +354,9 @@ export async function fetchDeliveryMetaFromFirestore(): Promise<{
     municipalityOverrides = ovrRest.value;
   } else {
     try {
-      const { collection, getDocs, db } = await loadSdkClient();
+      const { collection, getDocs, limit, query, db } = await loadSdkClient();
       const ovrSnap = await withTimeout(
-        getDocs(collection(db, 'municipalityOverrides')),
+        getDocs(query(collection(db, 'municipalityOverrides'), limit(2000))),
         5000,
         'municipalityOverrides SDK timeout'
       );

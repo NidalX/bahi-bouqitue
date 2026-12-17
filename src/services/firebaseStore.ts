@@ -165,7 +165,9 @@ function buildProductFirestoreDoc(prod: Product): Product {
 
 export async function fetchPublishedProductsFromFirestore(): Promise<Product[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'products'), where('published', '==', true)));
+    const snap = await getDocs(
+      query(collection(db, 'products'), where('published', '==', true), limit(100))
+    );
     return sortProductsNewestFirst(snap.docs.map((d) => d.data() as Product));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'products');
@@ -177,10 +179,10 @@ export async function fetchPublicCatalogFromFirestore(
 ): Promise<{ products: Product[]; socials?: SocialChannel[] }> {
   try {
     const productsPromise = getDocs(
-      query(collection(db, 'products'), where('published', '==', true))
+      query(collection(db, 'products'), where('published', '==', true), limit(100))
     );
     const socialsPromise = includeSocials
-      ? getDocs(query(collection(db, 'socials'), where('active', '==', true)))
+      ? getDocs(query(collection(db, 'socials'), where('active', '==', true), limit(25)))
       : Promise.resolve(null);
 
     const [prodSnap, socSnap] = await Promise.all([productsPromise, socialsPromise]);
@@ -200,9 +202,9 @@ export async function fetchDeliveryConfigFromFirestore(): Promise<{
 }> {
   try {
     const [offSnap, wilSnap, ovSnap] = await Promise.all([
-      getDocs(query(collection(db, 'deliveryOffices'), where('active', '==', true))),
-      getDocs(collection(db, 'wilayas')),
-      getDocs(collection(db, 'municipalityOverrides')),
+      getDocs(query(collection(db, 'deliveryOffices'), where('active', '==', true), limit(30))),
+      getDocs(query(collection(db, 'wilayas'), limit(75))),
+      getDocs(query(collection(db, 'municipalityOverrides'), limit(2000))),
     ]);
     return {
       offices: offSnap.docs.map((d) => d.data() as DeliveryOffice),
@@ -314,7 +316,7 @@ export function subscribePublicStoreData(
 export function subscribeAdminOrders(
   onUpdate: (orders: Order[]) => void,
   onError?: (err: Error) => void,
-  maxOrders = 60
+  maxOrders = 30
 ): Unsubscribe {
   return onSnapshot(
     query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(maxOrders)),
@@ -338,7 +340,7 @@ export function subscribeAdminProducts(
   onError?: (err: Error) => void
 ): Unsubscribe {
   return onSnapshot(
-    collection(db, 'products'),
+    query(collection(db, 'products'), limit(100)),
     (snap) => {
       onUpdate(sortProductsNewestFirst(snap.docs.map((d) => d.data() as Product)));
     },
@@ -352,6 +354,15 @@ export function subscribeAdminProducts(
       }
     }
   );
+}
+
+export async function fetchAdminProductsFromFirestore(): Promise<Product[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'products'), limit(100)));
+    return sortProductsNewestFirst(snap.docs.map((d) => d.data() as Product));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'products');
+  }
 }
 
 export async function fetchAdminDeliveryBundleFromFirestore(): Promise<{
@@ -396,28 +407,8 @@ export async function fetchAdminDeliveryBundleFromFirestore(): Promise<{
 
 export async function fetchAdminSocialsFromFirestore(): Promise<SocialChannel[]> {
   try {
-    const settingsSnap = await getDoc(doc(db, 'settings', 'store'));
-    if (settingsSnap.exists()) {
-      const settingsData = settingsSnap.data() as StoreSettings;
-      if (Array.isArray(settingsData?.socialsCatalog) && settingsData.socialsCatalog.length > 0) {
-        return settingsData.socialsCatalog;
-      }
-    }
-  } catch {
-    // Fall back to collection query below
-  }
-
-  try {
-    const socSnap = await getDocs(collection(db, 'socials'));
-    const list = socSnap.docs.map((d) => d.data() as SocialChannel);
-    if (list.length > 0) {
-      try {
-        await setDoc(doc(db, 'settings', 'store'), { socialsCatalog: list }, { merge: true });
-      } catch {
-        // Non-fatal cache sync error
-      }
-    }
-    return list;
+    const socSnap = await getDocs(query(collection(db, 'socials'), limit(30)));
+    return socSnap.docs.map((d) => d.data() as SocialChannel);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'socials');
   }
@@ -912,14 +903,26 @@ export async function saveDeliveryConfigToFirestore(params: {
   wilayas: WilayaData[];
   municipalityOverrides: MunicipalityOverride[];
   existingOverrideIds: string[];
+  existingOfficeIds?: string[];
 }): Promise<void> {
-  const { offices, wilayas, municipalityOverrides, existingOverrideIds } = params;
+  const { offices, wilayas, municipalityOverrides, existingOverrideIds, existingOfficeIds } = params;
   try {
     const ops: Array<{
       type: 'set' | 'delete';
       ref: ReturnType<typeof doc>;
       data?: Record<string, unknown>;
     }> = [];
+
+    const nextOfficeIds = new Set(offices.map((o) => sanitizeId(o.id)));
+    for (const oldOfficeId of existingOfficeIds || []) {
+      const cleanOldId = sanitizeId(oldOfficeId);
+      if (!nextOfficeIds.has(cleanOldId)) {
+        ops.push({
+          type: 'delete',
+          ref: doc(db, 'deliveryOffices', cleanOldId),
+        });
+      }
+    }
 
     for (const off of offices) {
       const id = sanitizeId(off.id);
@@ -1014,7 +1017,6 @@ export async function saveSocialsToFirestore(
         batch.delete(doc(db, 'socials', oldId));
       }
     }
-    const cleanSocials: SocialChannel[] = [];
     for (const soc of socials) {
       const id = sanitizeId(soc.id);
       const item: SocialChannel = {
@@ -1025,11 +1027,9 @@ export async function saveSocialsToFirestore(
         url: String(soc.url || '').slice(0, 500),
         active: Boolean(soc.active),
       };
-      cleanSocials.push(item);
       batch.set(doc(db, 'socials', id), item);
     }
     await batch.commit();
-    await setDoc(doc(db, 'settings', 'store'), { socialsCatalog: cleanSocials }, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'socials');
   }

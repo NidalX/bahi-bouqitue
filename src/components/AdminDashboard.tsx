@@ -28,13 +28,13 @@ import {
   deleteOrdersFromFirestore,
   deleteProductFromFirestore,
   fetchAdminDeliveryBundleFromFirestore,
+  fetchAdminProductsFromFirestore,
   fetchAdminSocialsFromFirestore,
   saveDeliveryConfigToFirestore,
   saveOrderEcotrackInfoInFirestore,
   saveProductToFirestore,
   saveSocialsToFirestore,
   subscribeAdminOrders,
-  subscribeAdminProducts,
   updateOrderStatusInFirestore,
 } from '../services/firebaseStore';
 import type {
@@ -50,8 +50,13 @@ import type {
   WilayaRegion,
 } from '../types/store';
 import { SIZES } from '../types/store';
-import { formatDzd, getTotalProductStock, normalizeOfficeRate } from '../utils/delivery';
-import { exportOrdersToPdf } from '../utils/ordersPdf';
+import { optimizeImageUrl } from '../utils/cloudinary';
+import {
+  formatDzd,
+  getTotalProductStock,
+  getWilayaDeliveryAvailability,
+  normalizeOfficeRate,
+} from '../utils/delivery';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AdminDashboardProps {
@@ -160,7 +165,7 @@ export function AdminDashboard({
 
   // Orders state
   const [orderFilter, setOrderFilter] = useState<OrderStatus | 'all'>('all');
-  const [orderLimit, setOrderLimit] = useState(60);
+  const [orderLimit, setOrderLimit] = useState(30);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [showExportDeleteConfirm, setShowExportDeleteConfirm] = useState(false);
@@ -191,6 +196,8 @@ export function AdminDashboard({
   } | null>(null);
 
   const [productsNotice, setProductsNotice] = useState('');
+  const [productsLoaded, setProductsLoaded] = useState(false);
+  const [loadingProducts, setLoadingProducts] = useState(false);
 
   // Products state
   const [localProducts, setLocalProducts] = useState<Product[]>(products);
@@ -222,19 +229,26 @@ export function AdminDashboard({
   const [persistedOverrideIds, setPersistedOverrideIds] = useState<string[]>(() =>
     municipalityOverrides.map((o) => o.id)
   );
+  const [persistedOfficeIds, setPersistedOfficeIds] = useState<string[]>(() =>
+    offices.map((o) => o.id)
+  );
   const [selectedOfficeId, setSelectedOfficeId] = useState<string>(
     () => offices[0]?.id || 'worldexpress'
   );
   const [wilayaSearch, setWilayaSearch] = useState('');
   const [regionFilter, setRegionFilter] = useState<WilayaRegion | 'all'>('all');
   const [newOfficeName, setNewOfficeName] = useState('');
+  const [newOfficeCustomOnly, setNewOfficeCustomOnly] = useState(false);
 
   // Municipality manager state
   const [muniWilayaCode, setMuniWilayaCode] = useState('16');
-  const [newMuniName, setNewMuniName] = useState('');
-  const [overrideMuni, setOverrideMuni] = useState('');
-  const [overrideHome, setOverrideHome] = useState('600');
-  const [overrideDesk, setOverrideDesk] = useState('350');
+  const [deskMuniName, setDeskMuniName] = useState('');
+  const [deskMuniPrice, setDeskMuniPrice] = useState('400');
+  const [unifiedHomeDraft, setUnifiedHomeDraft] = useState('');
+  const [customHomeMuniName, setCustomHomeMuniName] = useState('');
+  const [customHomePrice, setCustomHomePrice] = useState('700');
+  const [muniOverrideDrafts, setMuniOverrideDrafts] = useState<Record<string, string>>({});
+  const [deliveryDirty, setDeliveryDirty] = useState(false);
 
   const [deliveryLoaded, setDeliveryLoaded] = useState(false);
   const [loadingDelivery, setLoadingDelivery] = useState(false);
@@ -256,8 +270,9 @@ export function AdminDashboard({
   const [newSocialUrl, setNewSocialUrl] = useState('');
 
   useEffect(() => {
+    if (productsLoaded) return;
     setLocalProducts(products);
-  }, [products]);
+  }, [products, productsLoaded]);
 
   useEffect(() => {
     if (deliveryLoaded) return;
@@ -282,7 +297,7 @@ export function AdminDashboard({
     setLocalSocials(socials);
   }, [socials, socialsLoaded]);
 
-  // Attach bounded live listeners for Orders and Products ONLY (avoids reading 69 wilayas on every open)
+  // Attach bounded live listener for Orders independently so loading older orders doesn't re-read products
   useEffect(() => {
     if (!authReady || !isAdmin) {
       return;
@@ -300,14 +315,16 @@ export function AdminDashboard({
       orderLimit
     );
 
-    const unsubProducts = subscribeAdminProducts(
-      (list) => {
-        setLocalProducts(list);
-      },
-      () => {
-        // Non-fatal fallback
-      }
-    );
+    return () => {
+      unsubOrders();
+    };
+  }, [authReady, isAdmin, orderLimit]);
+
+  // Verify Ecotrack status once per admin session
+  useEffect(() => {
+    if (!authReady || !isAdmin) {
+      return;
+    }
 
     let active = true;
     getAuthToken()
@@ -344,10 +361,34 @@ export function AdminDashboard({
 
     return () => {
       active = false;
-      unsubOrders();
-      unsubProducts();
     };
-  }, [authReady, isAdmin, getAuthToken, orderLimit]);
+  }, [authReady, isAdmin, getAuthToken]);
+
+  // Lazy-load Products once ONLY when opening the Products tab (saves live listener & reads when viewing Orders)
+  useEffect(() => {
+    if (!authReady || !isAdmin || activeTab !== 'products' || productsLoaded) {
+      return;
+    }
+    let active = true;
+    setLoadingProducts(true);
+    fetchAdminProductsFromFirestore()
+      .then((list) => {
+        if (!active) return;
+        setLocalProducts(list);
+        setProductsLoaded(true);
+      })
+      .catch(() => {
+        if (active) {
+          setErrorBanner('تعذر تحميل المنتجات من قاعدة البيانات');
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingProducts(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [authReady, isAdmin, activeTab, productsLoaded]);
 
   // Lazy-load Delivery settings & compact 69-wilaya bundle ONLY when opening the Delivery tab
   useEffect(() => {
@@ -357,19 +398,37 @@ export function AdminDashboard({
     let active = true;
     setLoadingDelivery(true);
     fetchAdminDeliveryBundleFromFirestore()
-      .then((res) => {
+      .then(async (res) => {
         if (!active) return;
         if (res.offices.length > 0) {
           setLocalOffices(res.offices);
+          setPersistedOfficeIds(res.offices.map((o) => o.id));
+          setSelectedOfficeId((curr) =>
+            res.offices.some((o) => o.id === curr) ? curr : res.offices[0].id
+          );
         }
         if (res.wilayas.length > 0) {
           setLocalWilayas(res.wilayas);
+        } else {
+          const { buildInitialWilayas } = await import('../data/algeriaWilayas');
+          if (active) {
+            setLocalWilayas(buildInitialWilayas());
+          }
         }
         setLocalOverrides(res.municipalityOverrides);
         setPersistedOverrideIds(res.municipalityOverrides.map((o) => o.id));
+        setDeliveryDirty(false);
         setDeliveryLoaded(true);
       })
-      .catch(() => {
+      .catch(async () => {
+        try {
+          const { buildInitialWilayas } = await import('../data/algeriaWilayas');
+          if (active) {
+            setLocalWilayas(buildInitialWilayas());
+          }
+        } catch {
+          // Ignore fallback error
+        }
         if (active) {
           setErrorBanner('تعذر تحميل إعدادات التوصيل من قاعدة البيانات');
         }
@@ -755,7 +814,10 @@ export function AdminDashboard({
     setUpdatingOrderId(orderId);
     setErrorBanner('');
     try {
-      await updateOrderStatusInFirestore(orderId, status);
+      const result = await updateOrderStatusInFirestore(orderId, status);
+      if (result.stockDelta !== 'unchanged') {
+        setProductsLoaded(false);
+      }
 
       if (status === 'confirmed' && ecotrackAutoSendOnConfirm) {
         const targetOrder = orders.find((o) => o.id === orderId);
@@ -784,6 +846,7 @@ export function AdminDashboard({
     setExportingPdf(true);
     setErrorBanner('');
     try {
+      const { exportOrdersToPdf } = await import('../utils/ordersPdf');
       await exportOrdersToPdf(orders);
       const ids = orders.map((o) => o.id);
       await deleteOrdersFromFirestore(ids);
@@ -885,6 +948,7 @@ export function AdminDashboard({
     setClearingLegacyImages(true);
     setErrorBanner('');
     try {
+      const cleanedById = new Map<string, Product>();
       for (const prod of targets) {
         const cleaned: Product = {
           ...prod,
@@ -896,8 +960,10 @@ export function AdminDashboard({
             (g) => typeof g === 'string' && !g.startsWith('data:image/')
           ),
         };
-        await saveProductToFirestore(cleaned);
+        const saved = await saveProductToFirestore(cleaned);
+        cleanedById.set(saved.id, saved);
       }
+      setLocalProducts((prev) => prev.map((p) => cleanedById.get(p.id) || p));
       setProductsNotice('تم مسح جميع صور Base64 القديمة من المنتجات بنجاح.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'تعذر مسح صور Base64 القديمة');
@@ -1193,7 +1259,8 @@ export function AdminDashboard({
         stock: syncedStock,
         published: newProduct.published,
       };
-      await saveProductToFirestore(productToSave);
+      const savedProduct = await saveProductToFirestore(productToSave);
+      setLocalProducts((prev) => [savedProduct, ...prev.filter((p) => p.id !== savedProduct.id)]);
       setShowNewProductForm(false);
       setNewProductId(`prod-${Date.now()}`);
       setNewProduct({
@@ -1249,7 +1316,10 @@ export function AdminDashboard({
         delete productPayload.colorStocks;
       }
 
-      await saveProductToFirestore(productPayload);
+      const savedProduct = await saveProductToFirestore(productPayload);
+      setLocalProducts((prev) =>
+        prev.map((p) => (p.id === savedProduct.id ? savedProduct : p))
+      );
       setSavedProductId(prod.id);
       setTimeout(() => {
         setSavedProductId((curr) => (curr === prod.id ? null : curr));
@@ -1262,6 +1332,7 @@ export function AdminDashboard({
   const handleDeleteProduct = async (id: string) => {
     try {
       await deleteProductFromFirestore(id);
+      setLocalProducts((prev) => prev.filter((p) => p.id !== id));
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'تعذر حذف المنتج');
     }
@@ -1294,18 +1365,59 @@ export function AdminDashboard({
     return map;
   }, [wilayas]);
 
+  const getWilayaBaseHomePrice = (wilaya: WilayaData | undefined, officeId: string): number => {
+    const rate = wilaya?.rates?.[officeId];
+    return rate && rate.available !== false && rate.homeAvailable !== false && rate.homePrice > 0
+      ? Math.max(0, Math.round(rate.homePrice))
+      : 0;
+  };
+
+  const syncWilayaHomePriceInOverrides = (
+    wilayaCode: string,
+    officeId: string,
+    oldBaseHome: number,
+    nextHome: number
+  ) => {
+    if (oldBaseHome === nextHome) return;
+    setLocalOverrides((prev) => {
+      const nextList: MunicipalityOverride[] = [];
+      for (const ov of prev) {
+        if (ov.wilayaCode === wilayaCode && ov.officeId === officeId) {
+          const syncedHome = ov.homePrice === oldBaseHome ? nextHome : ov.homePrice;
+          if (syncedHome === nextHome && ov.deskPrice === 0) {
+            continue;
+          }
+          nextList.push({ ...ov, homePrice: syncedHome });
+        } else {
+          nextList.push(ov);
+        }
+      }
+      return nextList;
+    });
+  };
+
   const handleWilayaRateEdit = (
     wilayaCode: string,
     field: 'homePrice' | 'deskPrice',
     value: number
   ) => {
     const clean = Math.max(0, Math.round(value || 0));
+    const targetWilaya = localWilayas.find((w) => w.code === wilayaCode);
+    const oldBaseHome = getWilayaBaseHomePrice(targetWilaya, selectedOfficeId);
+
+    setDeliveryDirty(true);
     setLocalWilayas((prev) =>
       prev.map((w) => {
         if (w.code !== wilayaCode) return w;
-        const prevRate = w.rates[selectedOfficeId] || { homePrice: 600, deskPrice: 400 };
+        const curr = w.rates?.[selectedOfficeId] || {
+          homePrice: 0,
+          deskPrice: 0,
+          available: false,
+          homeAvailable: false,
+          deskAvailable: false,
+        };
         const updated = normalizeOfficeRate({
-          ...prevRate,
+          ...curr,
           [field]: clean,
         });
         return {
@@ -1317,39 +1429,89 @@ export function AdminDashboard({
         };
       })
     );
+
+    if (field === 'homePrice') {
+      syncWilayaHomePriceInOverrides(wilayaCode, selectedOfficeId, oldBaseHome, clean);
+    }
   };
 
   const handleWilayaDeliveryMode = (
     wilayaCode: string,
-    mode: 'both' | 'home_only' | 'desk_only' | 'none'
+    mode: 'both' | 'home' | 'desk' | 'none'
   ) => {
+    const targetWilaya = localWilayas.find((w) => w.code === wilayaCode);
+    const oldBaseHome = getWilayaBaseHomePrice(targetWilaya, selectedOfficeId);
+    const curr = targetWilaya?.rates?.[selectedOfficeId];
+    const fallback = defaultRatesByCode.get(wilayaCode) || { homePrice: 700, deskPrice: 450 };
+
+    const nextHome =
+      mode === 'both' || mode === 'home'
+        ? curr && curr.homePrice > 0
+          ? curr.homePrice
+          : fallback.homePrice
+        : 0;
+    const nextDesk =
+      mode === 'both' || mode === 'desk'
+        ? curr && curr.deskPrice > 0
+          ? curr.deskPrice
+          : fallback.deskPrice
+        : 0;
+
+    setDeliveryDirty(true);
     setLocalWilayas((prev) =>
       prev.map((w) => {
         if (w.code !== wilayaCode) return w;
-        const current = w.rates[selectedOfficeId] || { homePrice: 0, deskPrice: 0 };
-        const fallback = defaultRatesByCode.get(w.code) || { homePrice: 700, deskPrice: 450 };
-        const restoredHome = current.homePrice > 0 ? current.homePrice : fallback.homePrice;
-        const restoredDesk = current.deskPrice > 0 ? current.deskPrice : fallback.deskPrice;
-
-        const nextRate = normalizeOfficeRate(
-          mode === 'none'
-            ? { homePrice: 0, deskPrice: 0 }
-            : mode === 'home_only'
-              ? { homePrice: restoredHome, deskPrice: 0 }
-              : mode === 'desk_only'
-                ? { homePrice: 0, deskPrice: restoredDesk }
-                : { homePrice: restoredHome, deskPrice: restoredDesk }
-        );
-
         return {
           ...w,
           rates: {
             ...w.rates,
-            [selectedOfficeId]: nextRate,
+            [selectedOfficeId]: normalizeOfficeRate({
+              homePrice: nextHome,
+              deskPrice: nextDesk,
+            }),
           },
         };
       })
     );
+
+    syncWilayaHomePriceInOverrides(wilayaCode, selectedOfficeId, oldBaseHome, nextHome);
+  };
+
+  const handleClearWilayaOverrides = (wilayaCode: string) => {
+    setDeliveryDirty(true);
+    setLocalOverrides((prev) =>
+      prev.filter((o) => !(o.wilayaCode === wilayaCode && o.officeId === selectedOfficeId))
+    );
+  };
+
+  const applyWilayaUnifiedHomePrice = (wilayaCode: string, nextHomeRaw: number) => {
+    const nextHome = Math.max(0, Math.round(nextHomeRaw || 0));
+    const targetWilaya = localWilayas.find((w) => w.code === wilayaCode);
+    const oldBaseHome = getWilayaBaseHomePrice(targetWilaya, selectedOfficeId);
+    const currDesk = Math.max(
+      0,
+      Math.round(targetWilaya?.rates?.[selectedOfficeId]?.deskPrice ?? 0)
+    );
+
+    setDeliveryDirty(true);
+    setLocalWilayas((prev) =>
+      prev.map((w) => {
+        if (w.code !== wilayaCode) return w;
+        const normalized = normalizeOfficeRate({
+          homePrice: nextHome,
+          deskPrice: currDesk,
+        });
+        return {
+          ...w,
+          rates: {
+            ...w.rates,
+            [selectedOfficeId]: normalized,
+          },
+        };
+      })
+    );
+
+    syncWilayaHomePriceInOverrides(wilayaCode, selectedOfficeId, oldBaseHome, nextHome);
   };
 
   const handleAddOffice = () => {
@@ -1360,15 +1522,22 @@ export function AdminDashboard({
       id,
       name,
       active: true,
-      note: 'مكتب توصيل مضاف من لوحة الإدارة',
+      note: newOfficeCustomOnly
+        ? 'مكتب مخصص لولايات/بلديات محددة'
+        : 'مكتب توصيل مضاف من لوحة الإدارة',
     };
+    setDeliveryDirty(true);
     setLocalOffices((prev) => [...prev, nextOffice]);
     setLocalWilayas((prev) =>
       prev.map((w) => ({
         ...w,
         rates: {
           ...w.rates,
-          [id]: normalizeOfficeRate({ homePrice: 700, deskPrice: 450 }),
+          [id]: normalizeOfficeRate(
+            newOfficeCustomOnly
+              ? { homePrice: 0, deskPrice: 0 }
+              : { homePrice: 700, deskPrice: 450 }
+          ),
         },
       }))
     );
@@ -1376,48 +1545,120 @@ export function AdminDashboard({
     setNewOfficeName('');
   };
 
+  const handleDeleteOffice = (officeIdToDelete: string) => {
+    if (localOffices.length <= 1) return;
+    const remaining = localOffices.filter((o) => o.id !== officeIdToDelete);
+    const nextDefaultId = remaining[0]?.id || 'worldexpress';
+    setDeliveryDirty(true);
+    setLocalOffices(remaining);
+    setLocalWilayas((prev) =>
+      prev.map((w) => {
+        const nextRates = { ...w.rates };
+        delete nextRates[officeIdToDelete];
+        return { ...w, rates: nextRates };
+      })
+    );
+    setLocalOverrides((prev) => prev.filter((o) => o.officeId !== officeIdToDelete));
+    if (selectedOfficeId === officeIdToDelete) {
+      setSelectedOfficeId(nextDefaultId);
+    }
+  };
+
   const currentMuniWilaya = useMemo(
     () => localWilayas.find((w) => w.code === muniWilayaCode) || localWilayas[0],
     [localWilayas, muniWilayaCode]
   );
 
-  const handleAddMunicipality = () => {
-    const clean = newMuniName.trim();
-    if (!clean || !currentMuniWilaya) return;
-    if (currentMuniWilaya.municipalities.includes(clean)) {
+  const currentWilayaBaseHome = useMemo(
+    () => getWilayaBaseHomePrice(currentMuniWilaya, selectedOfficeId),
+    [currentMuniWilaya, selectedOfficeId]
+  );
+
+  useEffect(() => {
+    setUnifiedHomeDraft(String(currentWilayaBaseHome));
+    setMuniOverrideDrafts({});
+  }, [currentMuniWilaya?.code, selectedOfficeId, currentWilayaBaseHome]);
+
+  useEffect(() => {
+    const munis = currentMuniWilaya?.municipalities || [];
+    if (munis.length === 0) {
+      setDeskMuniName('');
+      setCustomHomeMuniName('');
       return;
     }
-    setLocalWilayas((prev) =>
-      prev.map((w) =>
-        w.code === currentMuniWilaya.code
-          ? { ...w, municipalities: [clean, ...w.municipalities] }
-          : w
-      )
+    setDeskMuniName((prev) => (prev && munis.includes(prev) ? prev : munis[0]));
+    setCustomHomeMuniName((prev) => (prev && munis.includes(prev) ? prev : munis[0]));
+  }, [currentMuniWilaya]);
+
+  useEffect(() => {
+    if (!currentMuniWilaya || !customHomeMuniName) return;
+    const ov = localOverrides.find(
+      (o) =>
+        o.wilayaCode === currentMuniWilaya.code &&
+        o.officeId === selectedOfficeId &&
+        o.municipalityName.trim() === customHomeMuniName.trim()
     );
-    setOverrideMuni(clean);
-    setNewMuniName('');
-  };
+    setCustomHomePrice(String(ov ? ov.homePrice : currentWilayaBaseHome));
+  }, [currentMuniWilaya?.code, selectedOfficeId, customHomeMuniName, currentWilayaBaseHome]);
 
-  const handleAddMunicipalityOverride = () => {
-    const muniName = overrideMuni.trim() || currentMuniWilaya?.municipalities[0] || '';
-    if (!muniName || !currentMuniWilaya) return;
-    const h = Math.max(0, Math.round(Number(overrideHome) || 0));
-    const d = Math.max(0, Math.round(Number(overrideDesk) || 0));
+  const currentWilayaDeskOverrides = useMemo(() => {
+    if (!currentMuniWilaya) return [];
+    return localOverrides.filter(
+      (o) =>
+        o.wilayaCode === currentMuniWilaya.code &&
+        o.officeId === selectedOfficeId &&
+        o.deskPrice > 0
+    );
+  }, [localOverrides, currentMuniWilaya, selectedOfficeId]);
 
+  const currentWilayaHomeOverrides = useMemo(() => {
+    if (!currentMuniWilaya) return [];
+    return localOverrides.filter(
+      (o) =>
+        o.wilayaCode === currentMuniWilaya.code &&
+        o.officeId === selectedOfficeId &&
+        o.homePrice !== currentWilayaBaseHome
+    );
+  }, [localOverrides, currentMuniWilaya, selectedOfficeId, currentWilayaBaseHome]);
+
+  const upsertMunicipalityOverrideValues = (
+    wilaya: WilayaData,
+    municipalityName: string,
+    officeId: string,
+    nextHomePrice: number,
+    nextDeskPrice: number
+  ) => {
+    const cleanMuni = municipalityName.trim();
+    if (!cleanMuni) return;
+    const cleanHome = Math.max(0, Math.round(nextHomePrice || 0));
+    const cleanDesk = Math.max(0, Math.round(nextDeskPrice || 0));
+    const baseHome = getWilayaBaseHomePrice(wilaya, officeId);
+
+    setDeliveryDirty(true);
     setLocalOverrides((prev) => {
       const existingIdx = prev.findIndex(
         (o) =>
-          o.wilayaCode === currentMuniWilaya.code &&
-          o.municipalityName === muniName &&
-          o.officeId === selectedOfficeId
+          o.wilayaCode === wilaya.code &&
+          o.officeId === officeId &&
+          o.municipalityName.trim() === cleanMuni
       );
+
+      // Remove override record when home matches unified wilaya price and no desk is present
+      if (cleanHome === baseHome && cleanDesk === 0) {
+        if (existingIdx < 0) return prev;
+        return prev.filter((_, idx) => idx !== existingIdx);
+      }
+
       const nextItem: MunicipalityOverride = {
-        id: existingIdx >= 0 ? prev[existingIdx].id : `ovr-${Date.now()}`,
-        wilayaCode: currentMuniWilaya.code,
-        municipalityName: muniName,
-        officeId: selectedOfficeId,
-        homePrice: h,
-        deskPrice: d,
+        id:
+          existingIdx >= 0
+            ? prev[existingIdx].id
+            : `ovr-${wilaya.code}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        wilayaCode: wilaya.code,
+        municipalityName: cleanMuni,
+        officeId,
+        homePrice: cleanHome,
+        deskPrice: cleanDesk,
       };
       if (existingIdx >= 0) {
         const copy = [...prev];
@@ -1426,6 +1667,107 @@ export function AdminDashboard({
       }
       return [nextItem, ...prev];
     });
+  };
+
+  const handleUpsertDeskMunicipality = (municipalityName: string, priceRaw: number) => {
+    if (!currentMuniWilaya || !selectedOfficeId) return;
+    const cleanMuni = municipalityName.trim();
+    const cleanPrice = Math.max(0, Math.round(priceRaw || 0));
+    if (!cleanMuni || cleanPrice <= 0) return;
+
+    const currentRate = currentMuniWilaya.rates?.[selectedOfficeId];
+    if (!currentRate || currentRate.deskAvailable === false || currentRate.deskPrice <= 0) {
+      setLocalWilayas((prev) =>
+        prev.map((w) => {
+          if (w.code !== currentMuniWilaya.code) return w;
+          const prevHome = Math.max(0, Math.round(currentRate?.homePrice ?? 0));
+          return {
+            ...w,
+            rates: {
+              ...w.rates,
+              [selectedOfficeId]: normalizeOfficeRate({
+                homePrice: prevHome,
+                deskPrice: cleanPrice,
+              }),
+            },
+          };
+        })
+      );
+    }
+
+    const existing = localOverrides.find(
+      (o) =>
+        o.wilayaCode === currentMuniWilaya.code &&
+        o.officeId === selectedOfficeId &&
+        o.municipalityName.trim() === cleanMuni
+    );
+    const preservedHome = existing ? existing.homePrice : currentWilayaBaseHome;
+    upsertMunicipalityOverrideValues(
+      currentMuniWilaya,
+      cleanMuni,
+      selectedOfficeId,
+      preservedHome,
+      cleanPrice
+    );
+  };
+
+  const handleRemoveDeskMunicipality = (municipalityName: string) => {
+    if (!currentMuniWilaya || !selectedOfficeId) return;
+    const cleanMuni = municipalityName.trim();
+    const existing = localOverrides.find(
+      (o) =>
+        o.wilayaCode === currentMuniWilaya.code &&
+        o.officeId === selectedOfficeId &&
+        o.municipalityName.trim() === cleanMuni
+    );
+    const preservedHome = existing ? existing.homePrice : currentWilayaBaseHome;
+    upsertMunicipalityOverrideValues(
+      currentMuniWilaya,
+      cleanMuni,
+      selectedOfficeId,
+      preservedHome,
+      0
+    );
+  };
+
+  const handleSetCustomHomeMunicipality = (municipalityName: string, priceRaw: number) => {
+    if (!currentMuniWilaya || !selectedOfficeId) return;
+    const cleanMuni = municipalityName.trim();
+    if (!cleanMuni) return;
+    const cleanPrice = Math.max(0, Math.round(priceRaw || 0));
+    const existing = localOverrides.find(
+      (o) =>
+        o.wilayaCode === currentMuniWilaya.code &&
+        o.officeId === selectedOfficeId &&
+        o.municipalityName.trim() === cleanMuni
+    );
+    const preservedDesk = existing ? existing.deskPrice : 0;
+    upsertMunicipalityOverrideValues(
+      currentMuniWilaya,
+      cleanMuni,
+      selectedOfficeId,
+      cleanPrice,
+      preservedDesk
+    );
+  };
+
+  const handleResetCustomHomeMunicipality = (municipalityName: string) => {
+    if (!currentMuniWilaya || !selectedOfficeId) return;
+    const cleanMuni = municipalityName.trim();
+    const existing = localOverrides.find(
+      (o) =>
+        o.wilayaCode === currentMuniWilaya.code &&
+        o.officeId === selectedOfficeId &&
+        o.municipalityName.trim() === cleanMuni
+    );
+    const preservedDesk = existing ? existing.deskPrice : 0;
+    upsertMunicipalityOverrideValues(
+      currentMuniWilaya,
+      cleanMuni,
+      selectedOfficeId,
+      currentWilayaBaseHome,
+      preservedDesk
+    );
   };
 
   const handleSaveDelivery = async () => {
@@ -1439,8 +1781,11 @@ export function AdminDashboard({
         wilayas: localWilayas,
         municipalityOverrides: localOverrides,
         existingOverrideIds: persistedOverrideIds,
+        existingOfficeIds: persistedOfficeIds,
       });
       setPersistedOverrideIds(localOverrides.map((o) => o.id));
+      setPersistedOfficeIds(localOffices.map((o) => o.id));
+      setDeliveryDirty(false);
       setDeliveryNotice('تم حفظ أسعار التوصيل وضغط بيانات الولايات لتقليل استهلاك القراءات.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'تعذر حفظ إعدادات التوصيل');
@@ -1642,7 +1987,9 @@ export function AdminDashboard({
             }`}
           >
             <Package className="h-4 w-4" />
-            <span>القطع والمخزون ({localProducts.length})</span>
+            <span>
+              {productsLoaded ? `القطع والمخزون (${localProducts.length})` : 'القطع والمخزون'}
+            </span>
           </button>
 
           <button
@@ -2209,7 +2556,7 @@ export function AdminDashboard({
                       <div className="p-4 border-t border-black/8 flex justify-center bg-[#FAF9F7]/50">
                         <button
                           type="button"
-                          onClick={() => setOrderLimit((prev) => prev + 60)}
+                          onClick={() => setOrderLimit((prev) => prev + 30)}
                           className="rounded-lg border border-black/15 bg-white px-4 py-2 text-xs font-semibold text-[#141518] hover:bg-black/5 transition-colors cursor-pointer"
                         >
                           تحميل طلبات أقدم
@@ -2258,6 +2605,13 @@ export function AdminDashboard({
                   </button>
                 </div>
               </div>
+
+              {loadingProducts && (
+                <div className="rounded-xl bg-white border border-black/8 px-4 py-3 text-xs font-semibold text-[#4A4C52] flex items-center gap-2">
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  <span>جاري تحميل القطع والمخزون...</span>
+                </div>
+              )}
 
               {productsNotice && (
                 <div className="rounded-xl bg-[#F2F7F4] border border-[#1E6F4E]/25 px-4 py-2.5 text-xs font-semibold text-[#1E6F4E]">
@@ -2320,8 +2674,10 @@ export function AdminDashboard({
                         {newProduct.image ? (
                           <div className="relative shrink-0">
                             <img
-                              src={newProduct.image}
+                              src={optimizeImageUrl(newProduct.image, 240)}
                               alt="معاينة الصورة"
+                              loading="lazy"
+                              decoding="async"
                               className="h-12 w-14 rounded-lg object-cover bg-[#ECECE8] border border-black/10"
                             />
                             <button
@@ -2393,8 +2749,10 @@ export function AdminDashboard({
                         {newProduct.galleryImages.map((gUrl, idx) => (
                           <div key={`${gUrl}-${idx}`} className="relative">
                             <img
-                              src={gUrl}
+                              src={optimizeImageUrl(gUrl, 240)}
                               alt={`صورة إضافية ${idx + 1}`}
+                              loading="lazy"
+                              decoding="async"
                               className="h-14 w-14 rounded-lg object-cover border border-black/10"
                             />
                             <button
@@ -2602,8 +2960,10 @@ export function AdminDashboard({
                             {prod.image ? (
                               <div className="relative shrink-0">
                                 <img
-                                  src={prod.image}
+                                  src={optimizeImageUrl(prod.image, 240)}
                                   alt={prod.name}
+                                  loading="lazy"
+                                  decoding="async"
                                   referrerPolicy="no-referrer"
                                   className="h-20 w-24 sm:h-24 sm:w-28 rounded-lg object-cover bg-[#ECECE8] border border-black/10"
                                 />
@@ -2917,8 +3277,10 @@ export function AdminDashboard({
                         {(prod.galleryImages || []).map((gUrl, gIdx) => (
                           <div key={`${prod.id}-g-${gIdx}`} className="relative">
                             <img
-                              src={gUrl}
+                              src={optimizeImageUrl(gUrl, 200)}
                               alt={`${prod.name} ${gIdx + 1}`}
+                              loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
                               className="h-12 w-12 rounded-lg object-cover border border-black/10"
                             />
@@ -3062,46 +3424,63 @@ export function AdminDashboard({
                         <input
                           type="text"
                           value={off.name}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            setDeliveryDirty(true);
                             setLocalOffices((prev) =>
                               prev.map((o) =>
                                 o.id === off.id ? { ...o, name: e.target.value } : o
                               )
-                            )
-                          }
+                            );
+                          }}
                           className="font-bold text-sm bg-transparent border-b border-transparent focus:border-black/25 focus:outline-none w-full"
                         />
                         <label className="flex items-center gap-1.5 text-xs shrink-0">
                           <input
                             type="checkbox"
                             checked={off.active}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              setDeliveryDirty(true);
                               setLocalOffices((prev) =>
                                 prev.map((o) =>
                                   o.id === off.id ? { ...o, active: e.target.checked } : o
                                 )
-                              )
-                            }
+                              );
+                            }}
                           />
                           <span>مفعل</span>
                         </label>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedOfficeId(off.id)}
-                        className={`w-full rounded-md py-1.5 text-xs font-semibold transition-colors ${
-                          selectedOfficeId === off.id
-                            ? 'bg-[#141518] text-white'
-                            : 'bg-black/5 text-[#141518] hover:bg-black/10'
-                        }`}
-                      >
-                        {selectedOfficeId === off.id ? 'جاري تعديل أسعاره' : 'تعديل أسعار هذا المكتب'}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedOfficeId(off.id);
+                          }}
+                          className={`flex-1 rounded-md py-1.5 text-xs font-semibold transition-colors ${
+                            selectedOfficeId === off.id
+                              ? 'bg-[#141518] text-white'
+                              : 'bg-black/5 text-[#141518] hover:bg-black/10'
+                          }`}
+                        >
+                          {selectedOfficeId === off.id ? 'جاري تعديل أسعاره' : 'تعديل أسعار هذا المكتب'}
+                        </button>
+                        {localOffices.length > 1 && off.id !== 'worldexpress' && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteOffice(off.id)}
+                            className="p-1.5 rounded-md text-[#8A2E2E] hover:bg-[#8A2E2E]/10 transition-colors"
+                            aria-label="حذف المكتب"
+                            title="حذف المكتب"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 pt-2">
+                <div className="flex flex-wrap items-center gap-2.5 pt-2">
                   <input
                     type="text"
                     value={newOfficeName}
@@ -3109,6 +3488,14 @@ export function AdminDashboard({
                     placeholder="إضافة مكتب توصيل جديد (مثال: كازيتور إكسبريس)..."
                     className="h-10 w-full sm:w-72 rounded-lg border border-black/14 px-3 text-xs"
                   />
+                  <label className="inline-flex items-center gap-1.5 text-xs text-[#4A4C52]">
+                    <input
+                      type="checkbox"
+                      checked={newOfficeCustomOnly}
+                      onChange={(e) => setNewOfficeCustomOnly(e.target.checked)}
+                    />
+                    <span>لولايات/بلديات محددة فقط (بدون تفعيل على كل الـ 69 ولاية)</span>
+                  </label>
                   <button
                     type="button"
                     onClick={handleAddOffice}
@@ -3164,28 +3551,40 @@ export function AdminDashboard({
                     </thead>
                     <tbody className="divide-y divide-black/6 tabular-nums">
                       {filteredWilayas.map((w) => {
-                        const r = w.rates[selectedOfficeId] || { homePrice: 700, deskPrice: 450 };
-                        const hasHome =
-                          r.available !== false &&
-                          r.homeAvailable !== false &&
-                          (r.homePrice ?? 0) > 0;
-                        const hasDesk =
-                          r.available !== false &&
-                          r.deskAvailable !== false &&
-                          (r.deskPrice ?? 0) > 0;
-                        const currentMode: 'both' | 'home_only' | 'desk_only' | 'none' =
-                          hasHome && hasDesk
+                        const rate = w.rates?.[selectedOfficeId] || {
+                          homePrice: 0,
+                          deskPrice: 0,
+                          available: false,
+                          homeAvailable: false,
+                          deskAvailable: false,
+                        };
+                        const homeEnabled = rate.available !== false && rate.homePrice > 0;
+                        const deskEnabled = rate.available !== false && rate.deskPrice > 0;
+                        const currentMode: 'both' | 'home' | 'desk' | 'none' =
+                          homeEnabled && deskEnabled
                             ? 'both'
-                            : hasHome
-                              ? 'home_only'
-                              : hasDesk
-                                ? 'desk_only'
+                            : homeEnabled
+                              ? 'home'
+                              : deskEnabled
+                                ? 'desk'
                                 : 'none';
+                        const rowActiveOverrides = localOverrides.filter(
+                          (o) =>
+                            o.wilayaCode === w.code &&
+                            o.officeId === selectedOfficeId &&
+                            (o.homePrice > 0 || o.deskPrice > 0)
+                        );
+                        const avail = getWilayaDeliveryAvailability(
+                          w,
+                          selectedOfficeId,
+                          localOverrides
+                        );
+                        const isFullyDisabled = currentMode === 'none' && !avail.anyAvailable;
                         return (
                           <tr
                             key={w.code}
                             className={
-                              currentMode === 'none'
+                              isFullyDisabled
                                 ? 'bg-[#FDF2F2]/40 hover:bg-[#FDF2F2]/70'
                                 : 'hover:bg-[#FAF9F7]'
                             }
@@ -3197,96 +3596,82 @@ export function AdminDashboard({
                             </td>
                             <td className="py-2 px-3 text-[#64676E]">{w.municipalities.length}</td>
                             <td className="py-2 px-3">
-                              <div className="inline-flex flex-wrap items-center gap-1 min-w-[235px]">
-                                <button
-                                  type="button"
-                                  onClick={() => handleWilayaDeliveryMode(w.code, 'both')}
-                                  className={`rounded px-2 py-1 text-[11px] font-semibold border transition-colors ${
-                                    currentMode === 'both'
-                                      ? 'bg-[#141518] text-white border-[#141518]'
-                                      : 'bg-white text-[#4A4C52] border-black/14 hover:bg-black/5'
-                                  }`}
-                                >
-                                  منزل+مكتب
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleWilayaDeliveryMode(w.code, 'home_only')}
-                                  className={`rounded px-2 py-1 text-[11px] font-semibold border transition-colors ${
-                                    currentMode === 'home_only'
-                                      ? 'bg-[#141518] text-white border-[#141518]'
-                                      : 'bg-white text-[#4A4C52] border-black/14 hover:bg-black/5'
-                                  }`}
-                                >
-                                  منزل فقط
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleWilayaDeliveryMode(w.code, 'desk_only')}
-                                  className={`rounded px-2 py-1 text-[11px] font-semibold border transition-colors ${
-                                    currentMode === 'desk_only'
-                                      ? 'bg-[#141518] text-white border-[#141518]'
-                                      : 'bg-white text-[#4A4C52] border-black/14 hover:bg-black/5'
-                                  }`}
-                                >
-                                  مكتب فقط
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleWilayaDeliveryMode(w.code, 'none')}
-                                  className={`rounded px-2 py-1 text-[11px] font-semibold border transition-colors ${
-                                    currentMode === 'none'
-                                      ? 'bg-[#8A2E2E] text-white border-[#8A2E2E]'
-                                      : 'bg-[#FDF2F2] text-[#9B1C1C] border-[#C53030]/25 hover:bg-[#8A2E2E] hover:text-white'
-                                  }`}
-                                >
-                                  بدون توصيل
-                                </button>
-                              </div>
-                            </td>
-                            <td className="py-2 px-3">
-                              <div className="flex items-center gap-1.5">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={r.homePrice}
-                                  onChange={(e) =>
-                                    handleWilayaRateEdit(w.code, 'homePrice', Number(e.target.value))
-                                  }
-                                  className={`h-8 w-24 rounded-md border px-2 font-mono-num ${
-                                    hasHome
-                                      ? 'border-black/15 bg-white text-[#141518]'
-                                      : 'border-black/10 bg-[#F2F2EE] text-[#888A90]'
-                                  }`}
-                                />
-                                {!hasHome && (
-                                  <span className="text-[10px] font-semibold text-[#9B1C1C] whitespace-nowrap">
-                                    معطّل
+                              <div className="flex flex-col gap-1">
+                                <div className="inline-flex flex-wrap items-center gap-1">
+                                  {(
+                                    [
+                                      { id: 'both', label: 'منزل+مكتب' },
+                                      { id: 'home', label: 'منزل فقط' },
+                                      { id: 'desk', label: 'مكتب فقط' },
+                                      { id: 'none', label: 'بدون توصيل' },
+                                    ] as const
+                                  ).map((btn) => {
+                                    const active = currentMode === btn.id;
+                                    return (
+                                      <button
+                                        key={btn.id}
+                                        type="button"
+                                        onClick={() => handleWilayaDeliveryMode(w.code, btn.id)}
+                                        className={`rounded px-2 py-1 text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                                          active
+                                            ? btn.id === 'none'
+                                              ? 'bg-[#8A2E2E] text-white border-[#8A2E2E]'
+                                              : 'bg-[#141518] text-white border-[#141518]'
+                                            : btn.id === 'none'
+                                              ? 'bg-[#FDF2F2] text-[#9B1C1C] border-[#C53030]/25 hover:bg-[#8A2E2E] hover:text-white'
+                                              : 'bg-white text-[#4A4C52] border-black/14 hover:bg-black/5'
+                                        }`}
+                                      >
+                                        {btn.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                {currentMode === 'none' && rowActiveOverrides.length > 0 && (
+                                  <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-[#9B1C1C]">
+                                    <span>يوجد {rowActiveOverrides.length} تعريفة بلدية</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleClearWilayaOverrides(w.code)}
+                                      className="underline hover:text-[#141518]"
+                                    >
+                                      حذفها
+                                    </button>
                                   </span>
                                 )}
                               </div>
                             </td>
                             <td className="py-2 px-3">
-                              <div className="flex items-center gap-1.5">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={r.deskPrice}
-                                  onChange={(e) =>
-                                    handleWilayaRateEdit(w.code, 'deskPrice', Number(e.target.value))
-                                  }
-                                  className={`h-8 w-24 rounded-md border px-2 font-mono-num ${
-                                    hasDesk
-                                      ? 'border-black/15 bg-white text-[#141518]'
-                                      : 'border-black/10 bg-[#F2F2EE] text-[#888A90]'
-                                  }`}
-                                />
-                                {!hasDesk && (
-                                  <span className="text-[10px] font-semibold text-[#9B1C1C] whitespace-nowrap">
-                                    معطّل
-                                  </span>
-                                )}
-                              </div>
+                              <input
+                                type="number"
+                                min={0}
+                                disabled={!homeEnabled}
+                                value={homeEnabled ? rate.homePrice : 0}
+                                onChange={(e) =>
+                                  handleWilayaRateEdit(w.code, 'homePrice', Number(e.target.value))
+                                }
+                                className={`h-8 w-24 rounded-md border px-2 font-mono-num ${
+                                  homeEnabled
+                                    ? 'border-black/15 bg-white text-[#141518]'
+                                    : 'border-black/10 bg-[#F2F2EE] text-[#888A90] cursor-not-allowed'
+                                }`}
+                              />
+                            </td>
+                            <td className="py-2 px-3">
+                              <input
+                                type="number"
+                                min={0}
+                                disabled={!deskEnabled}
+                                value={deskEnabled ? rate.deskPrice : 0}
+                                onChange={(e) =>
+                                  handleWilayaRateEdit(w.code, 'deskPrice', Number(e.target.value))
+                                }
+                                className={`h-8 w-24 rounded-md border px-2 font-mono-num ${
+                                  deskEnabled
+                                    ? 'border-black/15 bg-white text-[#141518]'
+                                    : 'border-black/10 bg-[#F2F2EE] text-[#888A90] cursor-not-allowed'
+                                }`}
+                              />
                             </td>
                           </tr>
                         );
@@ -3296,131 +3681,359 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              <div className="rounded-xl bg-white border border-black/8 p-5 space-y-4">
-                <div className="flex items-center gap-2">
-                  <MapPin className="h-4 w-4 text-[#946B3B]" />
-                  <h3 className="text-sm font-bold">3. إدارة البلديات وتخصيص سعر حسب البلدية</h3>
+              <div
+                id="admin-muni-section"
+                className="rounded-xl bg-white border border-black/8 p-4 sm:p-5 space-y-5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <MapPin className="h-4 w-4 text-[#946B3B]" />
+                    <h3 className="text-sm font-bold">
+                      3. توصيل البلديات — مكتب:{' '}
+                      <span className="text-[#946B3B]">
+                        {localOffices.find((o) => o.id === selectedOfficeId)?.name}
+                      </span>
+                    </h3>
+                  </div>
+                  {deliveryDirty && (
+                    <button
+                      type="button"
+                      disabled={savingDelivery || loadingDelivery}
+                      onClick={handleSaveDelivery}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#946B3B] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#7D5930] disabled:opacity-60 transition-colors"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      <span>{savingDelivery ? 'جاري الحفظ...' : 'حفظ التغييرات في المتجر'}</span>
+                    </button>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  <div className="space-y-3">
-                    <label className="block space-y-1">
-                      <span className="text-xs font-semibold">اختر الولاية لإدارة بلدياتها</span>
-                      <select
-                        value={muniWilayaCode}
-                        onChange={(e) => {
-                          setMuniWilayaCode(e.target.value);
-                          const nw = localWilayas.find((w) => w.code === e.target.value);
-                          setOverrideMuni(nw?.municipalities[0] || '');
-                        }}
-                        className="w-full h-10 rounded-lg border border-black/14 px-3 text-xs"
-                      >
-                        {localWilayas.map((w) => (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+                  <label className="block space-y-1 lg:col-span-6">
+                    <span className="text-xs font-semibold">الولاية</span>
+                    <select
+                      value={muniWilayaCode}
+                      onChange={(e) => setMuniWilayaCode(e.target.value)}
+                      className="w-full h-10 rounded-lg border border-black/14 bg-white px-3 text-xs"
+                    >
+                      {localWilayas.map((w) => {
+                        const homeP = getWilayaBaseHomePrice(w, selectedOfficeId);
+                        const deskC = localOverrides.filter(
+                          (o) =>
+                            o.wilayaCode === w.code &&
+                            o.officeId === selectedOfficeId &&
+                            o.deskPrice > 0
+                        ).length;
+                        return (
                           <option key={w.code} value={w.code}>
-                            {w.code} — {w.nameAr} ({w.municipalities.length} بلدية)
+                            {w.code} — {w.nameAr} ({w.municipalities.length} بلدية) ·{' '}
+                            {homeP > 0 ? `باب البيت: ${formatDzd(homeP)}` : 'بدون بيت'} · مكاتب: {deskC}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </label>
+
+                  {localOffices.length > 1 && (
+                    <label className="block space-y-1 lg:col-span-4">
+                      <span className="text-xs font-semibold">مكتب التوصيل</span>
+                      <select
+                        value={selectedOfficeId}
+                        onChange={(e) => setSelectedOfficeId(e.target.value)}
+                        className="w-full h-10 rounded-lg border border-black/14 bg-white px-3 text-xs"
+                      >
+                        {localOffices.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.name}
                           </option>
                         ))}
                       </select>
                     </label>
-
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="text"
-                        value={newMuniName}
-                        onChange={(e) => setNewMuniName(e.target.value)}
-                        placeholder="أضف اسم بلدية جديدة لهذه الولاية..."
-                        className="flex-1 h-10 rounded-lg border border-black/14 px-3 text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleAddMunicipality}
-                        className="h-10 rounded-lg bg-[#141518] px-4 text-xs font-semibold text-white shrink-0"
-                      >
-                        إضافة بلدية
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-3 rounded-lg bg-[#FAF9F7] border border-black/8 p-4">
-                    <p className="text-xs font-bold">
-                      تعيين تعريفة خاصة لبلدية معينة (
-                      {localOffices.find((o) => o.id === selectedOfficeId)?.name})
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <select
-                        value={overrideMuni || currentMuniWilaya?.municipalities[0] || ''}
-                        onChange={(e) => setOverrideMuni(e.target.value)}
-                        className="h-9 rounded-md border border-black/14 bg-white px-2 text-xs"
-                      >
-                        {(currentMuniWilaya?.municipalities || []).map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="number"
-                        value={overrideHome}
-                        onChange={(e) => setOverrideHome(e.target.value)}
-                        placeholder="منزل د.ج"
-                        className="h-9 rounded-md border border-black/14 bg-white px-2 text-xs font-mono-num"
-                      />
-                      <input
-                        type="number"
-                        value={overrideDesk}
-                        onChange={(e) => setOverrideDesk(e.target.value)}
-                        placeholder="مكتب د.ج"
-                        className="h-9 rounded-md border border-black/14 bg-white px-2 text-xs font-mono-num"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleAddMunicipalityOverride}
-                      className="h-9 rounded-md bg-[#141518] px-4 text-xs font-semibold text-white"
-                    >
-                      تطبيق التعريفة المخصصة على البلدية
-                    </button>
-                  </div>
+                  )}
                 </div>
 
-                {localOverrides.length > 0 && (
-                  <div className="border-t border-black/8 pt-4 space-y-2">
-                    <p className="text-xs font-bold">
-                      التعريفات المخصصة للبلديات ({localOverrides.length}):
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                      {localOverrides.map((ov) => {
-                        const wName =
-                          localWilayas.find((w) => w.code === ov.wilayaCode)?.nameAr || ov.wilayaCode;
-                        const oName =
-                          localOffices.find((o) => o.id === ov.officeId)?.name || ov.officeId;
-                        return (
-                          <div
-                            key={ov.id}
-                            className="flex items-center justify-between gap-2 rounded-lg border border-black/10 bg-[#FAF9F7] px-3 py-2 text-xs"
+                {currentMuniWilaya && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {/* Card 1: Desk delivery ONLY for explicitly added municipalities */}
+                    <div className="rounded-xl border border-black/10 bg-[#FAF9F7] p-4 space-y-4">
+                      <h4 className="text-xs sm:text-sm font-bold text-[#141518]">
+                        المكاتب حسب بلدية {currentMuniWilaya.nameAr}
+                      </h4>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end bg-white rounded-lg border border-black/8 p-3">
+                        <label className="block space-y-1 sm:col-span-6">
+                          <span className="text-[11px] font-semibold text-[#4A4C52]">
+                            البلدية
+                          </span>
+                          <select
+                            value={deskMuniName}
+                            onChange={(e) => setDeskMuniName(e.target.value)}
+                            className="w-full h-9 rounded-md border border-black/14 bg-white px-2.5 text-xs"
                           >
-                            <div className="min-w-0">
-                              <p className="font-bold truncate">
-                                {wName} — {ov.municipalityName}
-                              </p>
-                              <p className="text-[#64676E] truncate">
-                                {oName} · منزل: {formatDzd(ov.homePrice)} · مكتب:{' '}
-                                {formatDzd(ov.deskPrice)}
-                              </p>
+                            {currentMuniWilaya.municipalities.map((m, idx) => {
+                              const hasDesk = currentWilayaDeskOverrides.some(
+                                (o) => o.municipalityName.trim() === m.trim()
+                              );
+                              return (
+                                <option key={`${m}-${idx}`} value={m}>
+                                  {m}
+                                  {hasDesk ? ' ✓' : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </label>
+                        <label className="block space-y-1 sm:col-span-3">
+                          <span className="text-[11px] font-semibold text-[#4A4C52]">
+                            السعر (د.ج)
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            value={deskMuniPrice}
+                            onChange={(e) => setDeskMuniPrice(e.target.value)}
+                            className="w-full h-9 rounded-md border border-black/14 bg-white px-2.5 text-xs font-mono-num"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          disabled={!deskMuniName || Number(deskMuniPrice) <= 0}
+                          onClick={() =>
+                            handleUpsertDeskMunicipality(deskMuniName, Number(deskMuniPrice))
+                          }
+                          className="sm:col-span-3 h-9 rounded-md bg-[#141518] px-3 text-xs font-semibold text-white hover:bg-[#272930] disabled:opacity-45 transition-colors"
+                        >
+                          إضافة مكتب
+                        </button>
+                      </div>
+
+                      <div className="space-y-2 max-h-[300px] overflow-auto">
+                        {currentWilayaDeskOverrides.length === 0 ? (
+                          <div className="rounded-lg border border-dashed border-black/15 bg-white/70 p-4 text-center text-[11px] text-[#64676E]">
+                            لا توجد مكاتب مضافة
+                          </div>
+                        ) : (
+                          currentWilayaDeskOverrides.map((ov) => (
+                            <div
+                              key={ov.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-black/8 bg-white px-3 py-2 text-xs"
+                            >
+                              <span className="font-bold text-[#141518]">
+                                {ov.municipalityName}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={
+                                    `desk::${ov.id}` in muniOverrideDrafts
+                                      ? muniOverrideDrafts[`desk::${ov.id}`]
+                                      : String(ov.deskPrice)
+                                  }
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    const key = `desk::${ov.id}`;
+                                    setMuniOverrideDrafts((prev) => ({ ...prev, [key]: raw }));
+                                    const val = Math.round(Number(raw) || 0);
+                                    if (val > 0) {
+                                      handleUpsertDeskMunicipality(ov.municipalityName, val);
+                                    }
+                                  }}
+                                  onBlur={() => {
+                                    const key = `desk::${ov.id}`;
+                                    setMuniOverrideDrafts((prev) => {
+                                      if (!(key in prev)) return prev;
+                                      const copy = { ...prev };
+                                      delete copy[key];
+                                      return copy;
+                                    });
+                                  }}
+                                  className="h-8 w-24 rounded border border-black/15 px-2 font-mono-num text-xs"
+                                />
+                                <span className="text-[11px] text-[#64676E]">د.ج</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveDeskMunicipality(ov.municipalityName)}
+                                  className="p-1.5 rounded text-[#8A2E2E] hover:bg-[#8A2E2E]/10 transition-colors"
+                                  title="حذف المكتب من هذه البلدية"
+                                  aria-label={`حذف المكتب من ${ov.municipalityName}`}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
                             </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Card 2: Unified home delivery price for the wilaya + custom home price per municipality */}
+                    <div className="rounded-xl border border-black/10 bg-[#FAF9F7] p-4 space-y-4">
+                      <h4 className="text-xs sm:text-sm font-bold text-[#141518]">
+                        التوصيل لباب البيت
+                      </h4>
+
+                      <div className="bg-white rounded-lg border border-black/8 p-3 space-y-2">
+                        <span className="block text-[11px] font-semibold text-[#4A4C52]">
+                          السعر الموحد لباب البيت (د.ج)
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            value={unifiedHomeDraft}
+                            onChange={(e) => setUnifiedHomeDraft(e.target.value)}
+                            className="h-9 w-32 rounded-md border border-black/14 bg-white px-2.5 text-xs font-mono-num"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              applyWilayaUnifiedHomePrice(
+                                currentMuniWilaya.code,
+                                Number(unifiedHomeDraft)
+                              )
+                            }
+                            className="h-9 rounded-md bg-[#141518] px-3 text-xs font-semibold text-white hover:bg-[#272930] transition-colors"
+                          >
+                            تطبيق
+                          </button>
+                          {currentWilayaBaseHome > 0 && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setLocalOverrides((prev) => prev.filter((item) => item.id !== ov.id))
-                              }
-                              className="p-1 text-[#8A2E2E] hover:bg-[#8A2E2E]/10 rounded"
-                              aria-label="حذف التعريفة"
+                              onClick={() => applyWilayaUnifiedHomePrice(currentMuniWilaya.code, 0)}
+                              className="h-9 rounded-md border border-[#C53030]/25 bg-[#FDF2F2] px-3 text-xs font-semibold text-[#9B1C1C] hover:bg-[#8A2E2E] hover:text-white transition-colors"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              تعطيل باب البيت
                             </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end bg-white rounded-lg border border-black/8 p-3">
+                        <label className="block space-y-1 sm:col-span-6">
+                          <span className="text-[11px] font-semibold text-[#4A4C52]">
+                            تحديد بلدية
+                          </span>
+                          <select
+                            value={customHomeMuniName}
+                            onChange={(e) => setCustomHomeMuniName(e.target.value)}
+                            className="w-full h-9 rounded-md border border-black/14 bg-white px-2.5 text-xs"
+                          >
+                            {currentMuniWilaya.municipalities.map((m, idx) => {
+                              const custom = currentWilayaHomeOverrides.find(
+                                (o) => o.municipalityName.trim() === m.trim()
+                              );
+                              return (
+                                <option key={`${m}-${idx}`} value={m}>
+                                  {m}
+                                  {custom
+                                    ? custom.homePrice > 0
+                                      ? ` (${formatDzd(custom.homePrice)})`
+                                      : ' (بدون بيت)'
+                                    : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </label>
+                        <label className="block space-y-1 sm:col-span-3">
+                          <span className="text-[11px] font-semibold text-[#4A4C52]">
+                            السعر (د.ج)
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            value={customHomePrice}
+                            onChange={(e) => setCustomHomePrice(e.target.value)}
+                            className="w-full h-9 rounded-md border border-black/14 bg-white px-2.5 text-xs font-mono-num"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          disabled={!customHomeMuniName}
+                          onClick={() =>
+                            handleSetCustomHomeMunicipality(
+                              customHomeMuniName,
+                              Number(customHomePrice)
+                            )
+                          }
+                          className="sm:col-span-3 h-9 rounded-md bg-[#946B3B] px-3 text-xs font-semibold text-white hover:bg-[#7D5930] disabled:opacity-45 transition-colors"
+                        >
+                          تغيير السعر
+                        </button>
+                      </div>
+
+                      <div className="space-y-2 max-h-[220px] overflow-auto">
+                        {currentWilayaHomeOverrides.length === 0 ? (
+                          <div className="rounded-lg border border-dashed border-black/15 bg-white/70 p-4 text-center text-[11px] text-[#64676E]">
+                            لا توجد أسعار مخصصة لبلديات هذه الولاية
                           </div>
-                        );
-                      })}
+                        ) : (
+                          currentWilayaHomeOverrides.map((ov) => (
+                            <div
+                              key={ov.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-black/8 bg-white px-3 py-2 text-xs"
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-[#141518]">
+                                  {ov.municipalityName}
+                                </span>
+                                {ov.homePrice === 0 && (
+                                  <span className="rounded bg-[#FDF2F2] border border-[#C53030]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#9B1C1C]">
+                                    بدون بيت
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={
+                                    `home::${ov.id}` in muniOverrideDrafts
+                                      ? muniOverrideDrafts[`home::${ov.id}`]
+                                      : String(ov.homePrice)
+                                  }
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    const key = `home::${ov.id}`;
+                                    setMuniOverrideDrafts((prev) => ({ ...prev, [key]: raw }));
+                                    if (raw.trim() !== '') {
+                                      handleSetCustomHomeMunicipality(
+                                        ov.municipalityName,
+                                        Number(raw)
+                                      );
+                                    }
+                                  }}
+                                  onBlur={(e) => {
+                                    const key = `home::${ov.id}`;
+                                    const raw = e.target.value.trim();
+                                    setMuniOverrideDrafts((prev) => {
+                                      if (!(key in prev)) return prev;
+                                      const copy = { ...prev };
+                                      delete copy[key];
+                                      return copy;
+                                    });
+                                    if (raw === '') {
+                                      handleSetCustomHomeMunicipality(ov.municipalityName, 0);
+                                    }
+                                  }}
+                                  className="h-8 w-24 rounded border border-black/15 px-2 font-mono-num text-xs"
+                                />
+                                <span className="text-[11px] text-[#64676E]">د.ج</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleResetCustomHomeMunicipality(ov.municipalityName)
+                                  }
+                                  className="rounded border border-black/14 bg-white px-2 py-1 text-[11px] font-semibold text-[#141518] hover:bg-black/5 transition-colors"
+                                >
+                                  إرجاع للموحد
+                                </button>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}

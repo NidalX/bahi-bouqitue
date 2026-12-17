@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, MapPin, Truck } from 'lucide-react';
 import type { DeliveryOffice, DeliveryType, MunicipalityOverride, WilayaData } from '../types/store';
 import {
+  doesWilayaHaveAnyDelivery,
   formatDzd,
-  getWilayaDeliveryAvailability,
+  getAvailableOfficesForLocation,
   resolveDeliveryFee,
 } from '../utils/delivery';
 
@@ -51,15 +52,59 @@ export function DeliveryEstimatorSection({
     }
   };
 
-  const effectiveOfficeId =
-    activeOffices.find((o) => o.id === selectedOfficeId)?.id || activeOffices[0]?.id || '';
+  const availableOfficesForLocation = useMemo(
+    () =>
+      getAvailableOfficesForLocation({
+        wilaya: currentWilaya,
+        municipality: selectedMunicipality,
+        offices: activeOffices,
+        overrides,
+      }),
+    [currentWilaya, selectedMunicipality, activeOffices, overrides]
+  );
+
+  const effectiveOfficeId = useMemo(() => {
+    if (availableOfficesForLocation.length > 0) {
+      const match = availableOfficesForLocation.find((o) => o.office.id === selectedOfficeId);
+      return match ? match.office.id : availableOfficesForLocation[0].office.id;
+    }
+    return activeOffices.find((o) => o.id === selectedOfficeId)?.id || activeOffices[0]?.id || '';
+  }, [availableOfficesForLocation, activeOffices, selectedOfficeId]);
+
   const effectiveOfficeName =
     activeOffices.find((o) => o.id === effectiveOfficeId)?.name || 'مكتب التوصيل';
 
-  const { anyAvailable, homeAvailable, deskAvailable } = getWilayaDeliveryAvailability(
-    currentWilaya,
-    effectiveOfficeId
+  const wilayaAvailability = useMemo(
+    () =>
+      doesWilayaHaveAnyDelivery({
+        wilaya: currentWilaya,
+        offices: activeOffices,
+        overrides,
+      }),
+    [currentWilaya, activeOffices, overrides]
   );
+
+  const homeOption = resolveDeliveryFee({
+    wilaya: currentWilaya,
+    municipality: selectedMunicipality,
+    officeId: effectiveOfficeId,
+    deliveryType: 'home',
+    overrides,
+  });
+
+  const deskOption = resolveDeliveryFee({
+    wilaya: currentWilaya,
+    municipality: selectedMunicipality,
+    officeId: effectiveOfficeId,
+    deliveryType: 'desk',
+    overrides,
+  });
+
+  const homeFee = homeOption.fee;
+  const deskFee = deskOption.fee;
+  const homeAvailable = homeOption.available;
+  const deskAvailable = deskOption.available;
+  const anyAvailable = homeAvailable || deskAvailable;
 
   useEffect(() => {
     if (!anyAvailable) return;
@@ -77,22 +122,6 @@ export function DeliveryEstimatorSection({
     deliveryType,
     overrides,
   });
-
-  const deskFee = resolveDeliveryFee({
-    wilaya: currentWilaya,
-    municipality: selectedMunicipality,
-    officeId: effectiveOfficeId,
-    deliveryType: 'desk',
-    overrides,
-  }).fee;
-
-  const homeFee = resolveDeliveryFee({
-    wilaya: currentWilaya,
-    municipality: selectedMunicipality,
-    officeId: effectiveOfficeId,
-    deliveryType: 'home',
-    overrides,
-  }).fee;
 
   return (
     <section
@@ -130,7 +159,11 @@ export function DeliveryEstimatorSection({
                 <option value="">جاري تحميل قائمة 69 ولاية...</option>
               ) : (
                 wilayas.map((w) => {
-                  const avail = getWilayaDeliveryAvailability(w, effectiveOfficeId);
+                  const avail = doesWilayaHaveAnyDelivery({
+                    wilaya: w,
+                    offices: activeOffices,
+                    overrides,
+                  });
                   let suffix = '';
                   if (!avail.anyAvailable) suffix = ' — لا يوجد توصيل';
                   else if (!avail.deskAvailable) suffix = ' — منزل فقط';
@@ -151,7 +184,7 @@ export function DeliveryEstimatorSection({
             <select
               value={selectedMunicipality}
               onChange={(e) => setSelectedMunicipality(e.target.value)}
-              disabled={!anyAvailable || wilayas.length === 0}
+              disabled={!wilayaAvailability.anyAvailable || wilayas.length === 0}
               className="w-full h-11 rounded-lg border border-black/14 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none disabled:opacity-50"
             >
               {(currentWilaya?.municipalities || []).map((m, idx) => (
@@ -163,17 +196,42 @@ export function DeliveryEstimatorSection({
           </label>
 
           <label className="block space-y-1.5">
-            <span className="text-xs font-semibold text-[#3C3E44]">مكتب التوصيل</span>
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-xs font-semibold text-[#3C3E44]">مكتب التوصيل</span>
+              {availableOfficesForLocation.length > 1 && (
+                <span className="text-[11px] font-semibold text-[#946B3B]">
+                  ({availableOfficesForLocation.length} مكاتب متاحة)
+                </span>
+              )}
+            </div>
             <select
               value={effectiveOfficeId}
               onChange={(e) => setSelectedOfficeId(e.target.value)}
-              className="w-full h-11 rounded-lg border border-black/14 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none"
+              disabled={availableOfficesForLocation.length === 0}
+              className="w-full h-11 rounded-lg border border-black/14 bg-[#F9F9F7] px-3 text-sm text-[#141518] focus:border-[#141518] focus:outline-none disabled:opacity-50"
             >
-              {activeOffices.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.name}
-                </option>
-              ))}
+              {availableOfficesForLocation.length > 0 ? (
+                availableOfficesForLocation.map((item) => {
+                  const parts = [
+                    item.homeAvailable ? `منزل: ${formatDzd(item.homeFee)}` : '',
+                    item.deskAvailable ? `مكتب: ${formatDzd(item.deskFee)}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+                  return (
+                    <option key={item.office.id} value={item.office.id}>
+                      {item.office.name}
+                      {parts ? ` (${parts})` : ''}
+                    </option>
+                  );
+                })
+              ) : (
+                activeOffices.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name}
+                  </option>
+                ))
+              )}
             </select>
           </label>
 
@@ -240,7 +298,9 @@ export function DeliveryEstimatorSection({
               <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <p className="text-sm font-bold">
-                  لا يوجد توصيل حالياً إلى ولاية {currentWilaya?.nameAr} عبر مكتب {effectiveOfficeName}
+                  {wilayaAvailability.anyAvailable && selectedMunicipality
+                    ? `لا يوجد توصيل حالياً إلى بلدية ${selectedMunicipality} (${currentWilaya?.nameAr}) عبر مكتب ${effectiveOfficeName}`
+                    : `لا يوجد توصيل حالياً إلى ولاية ${currentWilaya?.nameAr} عبر مكتب ${effectiveOfficeName}`}
                 </p>
                 <p className="text-xs text-[#9B1C1C]/80">
                   يمكنك اختيار ولاية أخرى أو تجربة مكتب توصيل آخر متاح.

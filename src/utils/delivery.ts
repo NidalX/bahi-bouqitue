@@ -1,4 +1,4 @@
-import type { DeliveryType, MunicipalityOverride, OfficeRate, Product, SizeKey, WilayaData } from '../types/store.ts';
+import type { DeliveryOffice, DeliveryType, MunicipalityOverride, OfficeRate, Product, SizeKey, WilayaData } from '../types/store.ts';
 
 const ORDER_COOLDOWN_KEY = 'bahi_boutique_last_order_ts';
 const ORDER_COOLDOWN_MS = 15_000;
@@ -104,23 +104,40 @@ export function normalizeOfficeRate(rate?: Partial<OfficeRate>): OfficeRate {
 
 export function getWilayaDeliveryAvailability(
   wilaya: WilayaData | undefined,
-  officeId: string
+  officeId: string,
+  overrides?: MunicipalityOverride[]
 ): { anyAvailable: boolean; homeAvailable: boolean; deskAvailable: boolean } {
   if (!wilaya || !officeId) {
     return { anyAvailable: false, homeAvailable: false, deskAvailable: false };
   }
   const rate = wilaya.rates?.[officeId];
-  if (!rate || rate.available === false) {
-    return { anyAvailable: false, homeAvailable: false, deskAvailable: false };
-  }
-  const homeAvailable =
-    rate.homeAvailable !== false &&
-    typeof rate.homePrice === 'number' &&
-    rate.homePrice > 0;
+  const baseHomeAvailable = Boolean(
+    rate &&
+      rate.available !== false &&
+      rate.homeAvailable !== false &&
+      typeof rate.homePrice === 'number' &&
+      rate.homePrice > 0
+  );
+  const overrideHomeAvailable = Boolean(
+    overrides?.some(
+      (o) => o.wilayaCode === wilaya.code && o.officeId === officeId && o.homePrice > 0
+    )
+  );
+  const wilayaAllowsDesk = Boolean(
+    rate &&
+      rate.available !== false &&
+      rate.deskAvailable !== false &&
+      typeof rate.deskPrice === 'number' &&
+      rate.deskPrice > 0
+  );
   const deskAvailable =
-    rate.deskAvailable !== false &&
-    typeof rate.deskPrice === 'number' &&
-    rate.deskPrice > 0;
+    wilayaAllowsDesk &&
+    Boolean(
+      overrides?.some(
+        (o) => o.wilayaCode === wilaya.code && o.officeId === officeId && o.deskPrice > 0
+      )
+    );
+  const homeAvailable = baseHomeAvailable || overrideHomeAvailable;
   return {
     anyAvailable: homeAvailable || deskAvailable,
     homeAvailable,
@@ -140,6 +157,16 @@ export function resolveDeliveryFee(params: {
     return { fee: 0, isOverride: false, available: false, anyAvailable: false };
   }
 
+  const rate = wilaya.rates?.[officeId];
+  const baseHomeAvailable = Boolean(
+    rate &&
+      rate.available !== false &&
+      rate.homeAvailable !== false &&
+      typeof rate.homePrice === 'number' &&
+      rate.homePrice > 0
+  );
+  const baseHomeFee = baseHomeAvailable ? Math.max(0, rate!.homePrice) : 0;
+
   const normalizedMunicipality = municipality.trim();
   const override = overrides.find(
     (item) =>
@@ -148,31 +175,116 @@ export function resolveDeliveryFee(params: {
       item.municipalityName.trim() === normalizedMunicipality
   );
 
-  if (override) {
-    const fee = deliveryType === 'home' ? override.homePrice : override.deskPrice;
-    const anyAvailable = override.homePrice > 0 || override.deskPrice > 0;
+  const homeFee = override ? Math.max(0, override.homePrice) : baseHomeFee;
+  const homeAvailable = homeFee > 0;
+  const isHomeOverride = Boolean(override && override.homePrice !== baseHomeFee);
+
+  const wilayaAllowsDesk = Boolean(
+    rate &&
+      rate.available !== false &&
+      rate.deskAvailable !== false &&
+      typeof rate.deskPrice === 'number' &&
+      rate.deskPrice > 0
+  );
+
+  // Desk delivery is ONLY available when the wilaya enables desk mode AND the municipality was explicitly added with deskPrice > 0
+  const deskFee =
+    wilayaAllowsDesk && override && override.deskPrice > 0 ? Math.max(0, override.deskPrice) : 0;
+  const deskAvailable = deskFee > 0;
+
+  const anyAvailable = homeAvailable || deskAvailable;
+
+  if (deliveryType === 'home') {
     return {
-      fee: Math.max(0, fee),
-      isOverride: true,
-      available: fee > 0,
+      fee: homeAvailable ? homeFee : 0,
+      isOverride: isHomeOverride,
+      available: homeAvailable,
       anyAvailable,
     };
   }
 
-  const rate = wilaya.rates?.[officeId];
-  if (!rate || rate.available === false) {
-    return { fee: 0, isOverride: false, available: false, anyAvailable: false };
+  return {
+    fee: deskAvailable ? deskFee : 0,
+    isOverride: deskAvailable,
+    available: deskAvailable,
+    anyAvailable,
+  };
+}
+
+export interface AvailableOfficeOption {
+  office: DeliveryOffice;
+  homeAvailable: boolean;
+  deskAvailable: boolean;
+  anyAvailable: boolean;
+  homeFee: number;
+  deskFee: number;
+  isOverride: boolean;
+}
+
+export function getAvailableOfficesForLocation(params: {
+  wilaya: WilayaData | undefined;
+  municipality: string;
+  offices: DeliveryOffice[];
+  overrides: MunicipalityOverride[];
+}): AvailableOfficeOption[] {
+  const { wilaya, municipality, offices, overrides } = params;
+  if (!wilaya) return [];
+
+  const results: AvailableOfficeOption[] = [];
+  for (const office of offices) {
+    if (!office.active) continue;
+    const home = resolveDeliveryFee({
+      wilaya,
+      municipality,
+      officeId: office.id,
+      deliveryType: 'home',
+      overrides,
+    });
+    const desk = resolveDeliveryFee({
+      wilaya,
+      municipality,
+      officeId: office.id,
+      deliveryType: 'desk',
+      overrides,
+    });
+    const anyAvailable = home.available || desk.available;
+    if (!anyAvailable) continue;
+    results.push({
+      office,
+      homeAvailable: home.available,
+      deskAvailable: desk.available,
+      anyAvailable,
+      homeFee: home.fee,
+      deskFee: desk.fee,
+      isOverride: home.isOverride || desk.isOverride,
+    });
+  }
+  return results;
+}
+
+export function doesWilayaHaveAnyDelivery(params: {
+  wilaya: WilayaData | undefined;
+  offices: DeliveryOffice[];
+  overrides?: MunicipalityOverride[];
+}): { anyAvailable: boolean; homeAvailable: boolean; deskAvailable: boolean } {
+  const { wilaya, offices, overrides } = params;
+  if (!wilaya) {
+    return { anyAvailable: false, homeAvailable: false, deskAvailable: false };
+  }
+  const activeOfficeIds = new Set(offices.filter((o) => o.active).map((o) => o.id));
+  let homeAvailable = false;
+  let deskAvailable = false;
+
+  for (const officeId of activeOfficeIds) {
+    const avail = getWilayaDeliveryAvailability(wilaya, officeId, overrides);
+    if (avail.homeAvailable) homeAvailable = true;
+    if (avail.deskAvailable) deskAvailable = true;
   }
 
-  const homeAvailable = rate.homeAvailable !== false && rate.homePrice > 0;
-  const deskAvailable = rate.deskAvailable !== false && rate.deskPrice > 0;
-  const isTypeAvailable = deliveryType === 'home' ? homeAvailable : deskAvailable;
-  const fee = deliveryType === 'home' ? rate.homePrice : rate.deskPrice;
   return {
-    fee: isTypeAvailable ? Math.max(0, fee) : 0,
-    isOverride: false,
-    available: isTypeAvailable,
     anyAvailable: homeAvailable || deskAvailable,
+    homeAvailable,
+    deskAvailable,
   };
 }
 
