@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { useFirebase } from '../context/FirebaseContext';
+import { invalidatePublicStoreSettingsCache } from '../services/firebasePublic';
 import {
   deleteOrdersFromFirestore,
   deleteProductFromFirestore,
@@ -1484,6 +1485,23 @@ export function AdminDashboard({
     );
   };
 
+  const handleClearWilayaDeskOverrides = (wilayaCode: string) => {
+    setDeliveryDirty(true);
+    setLocalOverrides((prev) =>
+      prev.flatMap((o) => {
+        if (o.wilayaCode !== wilayaCode || o.officeId !== selectedOfficeId) {
+          return [o];
+        }
+        const target = localWilayas.find((w) => w.code === wilayaCode);
+        const baseHome = getWilayaBaseHomePrice(target, selectedOfficeId);
+        if (o.homePrice === baseHome) {
+          return [];
+        }
+        return [{ ...o, deskPrice: 0 }];
+      })
+    );
+  };
+
   const applyWilayaUnifiedHomePrice = (wilayaCode: string, nextHomeRaw: number) => {
     const nextHome = Math.max(0, Math.round(nextHomeRaw || 0));
     const targetWilaya = localWilayas.find((w) => w.code === wilayaCode);
@@ -1786,7 +1804,13 @@ export function AdminDashboard({
       setPersistedOverrideIds(localOverrides.map((o) => o.id));
       setPersistedOfficeIds(localOffices.map((o) => o.id));
       setDeliveryDirty(false);
-      setDeliveryNotice('تم حفظ أسعار التوصيل وضغط بيانات الولايات لتقليل استهلاك القراءات.');
+      invalidatePublicStoreSettingsCache();
+      try {
+        localStorage.removeItem('bahi_boutique_delivery_cache_v1');
+      } catch {
+        // Ignore storage errors
+      }
+      setDeliveryNotice('تم حفظ جميع أسعار التوصيل بنجاح.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'تعذر حفظ إعدادات التوصيل');
     } finally {
@@ -3386,11 +3410,19 @@ export function AdminDashboard({
                   type="button"
                   disabled={savingDelivery || loadingDelivery}
                   onClick={handleSaveDelivery}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#141518] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#272930] disabled:opacity-60"
+                  className={`inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-60 transition-colors ${
+                    deliveryDirty
+                      ? 'bg-[#946B3B] hover:bg-[#7D5930]'
+                      : 'bg-[#141518] hover:bg-[#272930]'
+                  }`}
                 >
                   <Save className="h-4 w-4" />
                   <span>
-                    {savingDelivery ? 'جاري الحفظ...' : 'حفظ جميع أسعار التوصيل'}
+                    {savingDelivery
+                      ? 'جاري الحفظ...'
+                      : deliveryDirty
+                        ? 'حفظ جميع أسعار التوصيل (تغييرات غير محفوظة)'
+                        : 'حفظ جميع أسعار التوصيل'}
                   </span>
                 </button>
               </div>
@@ -3627,7 +3659,7 @@ export function AdminDashboard({
                                     );
                                   })}
                                 </div>
-                                {currentMode === 'none' && rowActiveOverrides.length > 0 && (
+                                  {currentMode === 'none' && rowActiveOverrides.length > 0 && (
                                   <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-[#9B1C1C]">
                                     <span>يوجد {rowActiveOverrides.length} تعريفة بلدية</span>
                                     <button
@@ -3639,6 +3671,23 @@ export function AdminDashboard({
                                     </button>
                                   </span>
                                 )}
+                                  {currentMode === 'home' &&
+                                    rowActiveOverrides.some((o) => o.deskPrice > 0) && (
+                                      <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-[#946B3B]">
+                                        <span>
+                                          يوجد{' '}
+                                          {rowActiveOverrides.filter((o) => o.deskPrice > 0).length}{' '}
+                                          مكتب بلدية
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleClearWilayaDeskOverrides(w.code)}
+                                          className="underline hover:text-[#141518]"
+                                        >
+                                          حذف المكاتب
+                                        </button>
+                                      </span>
+                                    )}
                               </div>
                             </td>
                             <td className="py-2 px-3">
@@ -3685,27 +3734,14 @@ export function AdminDashboard({
                 id="admin-muni-section"
                 className="rounded-xl bg-white border border-black/8 p-4 sm:p-5 space-y-5"
               >
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <MapPin className="h-4 w-4 text-[#946B3B]" />
-                    <h3 className="text-sm font-bold">
-                      3. توصيل البلديات — مكتب:{' '}
-                      <span className="text-[#946B3B]">
-                        {localOffices.find((o) => o.id === selectedOfficeId)?.name}
-                      </span>
-                    </h3>
-                  </div>
-                  {deliveryDirty && (
-                    <button
-                      type="button"
-                      disabled={savingDelivery || loadingDelivery}
-                      onClick={handleSaveDelivery}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#946B3B] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#7D5930] disabled:opacity-60 transition-colors"
-                    >
-                      <Save className="h-3.5 w-3.5" />
-                      <span>{savingDelivery ? 'جاري الحفظ...' : 'حفظ التغييرات في المتجر'}</span>
-                    </button>
-                  )}
+                <div className="flex items-center gap-2">
+                  <MapPin className="h-4 w-4 text-[#946B3B]" />
+                  <h3 className="text-sm font-bold">
+                    3. توصيل البلديات — مكتب:{' '}
+                    <span className="text-[#946B3B]">
+                      {localOffices.find((o) => o.id === selectedOfficeId)?.name}
+                    </span>
+                  </h3>
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">

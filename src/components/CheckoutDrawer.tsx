@@ -199,14 +199,29 @@ export function CheckoutDrawer({
     overrides,
   });
 
+  const wilayaAvailabilityMap = useMemo(() => {
+    const map = new Map<string, { anyAvailable: boolean; homeAvailable: boolean; deskAvailable: boolean }>();
+    for (const w of wilayas) {
+      map.set(
+        w.code,
+        doesWilayaHaveAnyDelivery({
+          wilaya: w,
+          offices: activeOffices,
+          overrides,
+        })
+      );
+    }
+    return map;
+  }, [wilayas, activeOffices, overrides]);
+
   const wilayaAvailability = useMemo(
     () =>
-      doesWilayaHaveAnyDelivery({
-        wilaya: selectedWilaya,
-        offices: activeOffices,
-        overrides,
-      }),
-    [selectedWilaya, activeOffices, overrides]
+      (selectedWilaya && wilayaAvailabilityMap.get(selectedWilaya.code)) || {
+        anyAvailable: false,
+        homeAvailable: false,
+        deskAvailable: false,
+      },
+    [selectedWilaya, wilayaAvailabilityMap]
   );
 
   const homeOptionFee = homeOption.fee;
@@ -230,7 +245,7 @@ export function CheckoutDrawer({
     }
   }, [anyAvailable, homeAvailable, deskAvailable, deliveryType]);
 
-  const { fee: deliveryFee, isOverride, available: isDeliveryAvailable } = resolveDeliveryFee({
+  const { fee: deliveryFee, available: isDeliveryAvailable } = resolveDeliveryFee({
     wilaya: selectedWilaya,
     municipality: effectiveMunicipality,
     officeId: effectiveOfficeId,
@@ -348,11 +363,11 @@ export function CheckoutDrawer({
                   رقم الطلب: <span className="font-mono-num">{confirmedOrder.orderNumber}</span>
                 </p>
                 <p className="text-sm text-[#4A4C52]">
-                  تم حفظ طلبك في قاعدة بيانات المتجر بنجاح. سيتواصل معك فريق باهي بوتيك عبر الرقم{' '}
+                  تم تسجيل طلبك بنجاح، يرجى الانتظار ريثما يتواصل معك فريق باهي بوتيك عبر الرقم{' '}
                   <span className="font-mono-num font-semibold" dir="ltr">
                     {confirmedOrder.customerPhone}
                   </span>{' '}
-                  لتأكيد الشحن.
+                  لتأكيد طلبك.
                 </p>
               </div>
 
@@ -606,11 +621,11 @@ export function CheckoutDrawer({
                         <option value="">جاري تحميل الولايات...</option>
                       ) : (
                         filteredWilayas.map((w) => {
-                          const avail = doesWilayaHaveAnyDelivery({
-                            wilaya: w,
-                            offices: activeOffices,
-                            overrides,
-                          });
+                          const avail = wilayaAvailabilityMap.get(w.code) || {
+                            anyAvailable: false,
+                            homeAvailable: false,
+                            deskAvailable: false,
+                          };
                           let suffix = '';
                           if (!avail.anyAvailable) suffix = ' — لا يوجد توصيل';
                           else if (!avail.deskAvailable) suffix = ' — منزل فقط';
@@ -751,22 +766,6 @@ export function CheckoutDrawer({
                             </span>
                           </button>
                         </div>
-                        {(!homeAvailable || !deskAvailable) && (
-                          <p className="text-[11px] text-[#946B3B] font-semibold">
-                            {!deskAvailable
-                              ? `ملاحظة: خدمة الاستلام من المكتب غير متوفرة حالياً في هذه ${
-                                  homeOption.isOverride || deskOption.isOverride ? 'البلدية' : 'الولاية'
-                                }؛ يتوفر التوصيل للمنزل فقط.`
-                              : `ملاحظة: التوصيل للمنزل غير متوفر حالياً في هذه ${
-                                  homeOption.isOverride || deskOption.isOverride ? 'البلدية' : 'الولاية'
-                                }؛ يتوفر الاستلام من المكتب فقط.`}
-                          </p>
-                        )}
-                        {isOverride && (
-                          <p className="text-xs text-[#946B3B]">
-                            تم تطبيق تعريفة التوصيل المخصصة لبلدية {effectiveMunicipality}.
-                          </p>
-                        )}
                       </>
                     )}
                   </div>

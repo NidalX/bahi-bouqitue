@@ -11,7 +11,6 @@ import {
   ShoppingBag,
 } from 'lucide-react';
 import { CartChoiceModal } from '../components/CartChoiceModal';
-import { DeliveryEstimatorSection } from '../components/DeliveryEstimatorSection';
 import { ProductCard } from '../components/ProductCard';
 import { DEFAULT_DELIVERY_OFFICES, DEFAULT_SOCIALS } from '../data/storeDefaults';
 import {
@@ -49,7 +48,6 @@ const CheckoutDrawer = lazy(() =>
 const PRODUCTS_CACHE_KEY = 'bahi_boutique_products_v1';
 const DELIVERY_CACHE_KEY = 'bahi_boutique_delivery_cache_v1';
 const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
-const DELIVERY_CACHE_TTL_MS = 60 * 60 * 1000;
 
 interface PublicStoreState {
   products: Product[];
@@ -185,26 +183,14 @@ export function StorefrontApp() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerInitialView, setDrawerInitialView] = useState<'cart' | 'checkout'>('cart');
 
-  const deliverySectionRef = useRef<HTMLDivElement | null>(null);
   const catalogCachedAtRef = useRef(initialCacheRef.current!.catalogCachedAt);
-  const deliveryCachedAtRef = useRef(initialCacheRef.current!.deliveryCachedAt);
-  const deliveryFetchedRef = useRef(
-    Boolean(
-      initialCacheRef.current!.snap.wilayas &&
-        initialCacheRef.current!.snap.wilayas.length > 0 &&
-        initialCacheRef.current!.deliveryCachedAt > 0 &&
-        Date.now() - initialCacheRef.current!.deliveryCachedAt < DELIVERY_CACHE_TTL_MS
-    )
-  );
+  const deliveryFetchedRef = useRef(false);
   const deliveryInFlightRef = useRef<Promise<void> | null>(null);
   const mountedRef = useRef(true);
   const hasCachedProductsRef = useRef(Boolean(firestoreSnap.products && firestoreSnap.products.length > 0));
 
   const ensureDeliveryMetaLoaded = useCallback(async () => {
-    if (
-      deliveryFetchedRef.current &&
-      Date.now() - deliveryCachedAtRef.current < DELIVERY_CACHE_TTL_MS
-    ) {
+    if (deliveryFetchedRef.current) {
       return;
     }
     if (deliveryInFlightRef.current) {
@@ -223,7 +209,6 @@ export function StorefrontApp() {
           }));
           if (meta.wilayas.length > 0) {
             const now = Date.now();
-            deliveryCachedAtRef.current = now;
             deliveryFetchedRef.current = true;
             try {
               localStorage.setItem(
@@ -295,13 +280,13 @@ export function StorefrontApp() {
 
       if (catalog.products.length > 0) {
         try {
-          for (const limit of [60, 24, 12, 6]) {
+          for (const limit of [24, 12, 6]) {
             const serialized = JSON.stringify({
               products: catalog.products.slice(0, limit),
               socials: catalog.socials,
               cachedAt: now,
             });
-            if (serialized.length <= 2_500_000) {
+            if (serialized.length <= 1_200_000) {
               localStorage.setItem(PRODUCTS_CACHE_KEY, serialized);
               break;
             }
@@ -360,23 +345,13 @@ export function StorefrontApp() {
     };
   }, [loadCatalog]);
 
-  // Load 69-wilaya delivery tariffs only after initial product catalog finishes or when shopper clicks delivery/cart
+  // Load 69-wilaya delivery tariffs right after initial product catalog finishes
   useEffect(() => {
     if (catalogLoading) return;
-    const el = deliverySectionRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          void ensureDeliveryMetaLoaded();
-          observer.disconnect();
-        }
-      },
-      { rootMargin: '450px 0px' }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
+    const timer = setTimeout(() => {
+      void ensureDeliveryMetaLoaded();
+    }, 150);
+    return () => clearTimeout(timer);
   }, [catalogLoading, ensureDeliveryMetaLoaded]);
 
   const store: PublicStoreState = useMemo(() => {
@@ -669,13 +644,6 @@ export function StorefrontApp() {
               التشكيلة
             </a>
             <a
-              href="#delivery"
-              onClick={() => void ensureDeliveryMetaLoaded()}
-              className="hover:text-[#141518] transition-colors whitespace-nowrap shrink-0"
-            >
-              أسعار التوصيل
-            </a>
-            <a
               href="#contact"
               className="hover:text-[#141518] transition-colors whitespace-nowrap shrink-0"
             >
@@ -684,13 +652,6 @@ export function StorefrontApp() {
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
-            <a
-              href="#delivery"
-              onClick={() => void ensureDeliveryMetaLoaded()}
-              className="md:hidden rounded-lg border border-black/12 bg-white px-2.5 py-2 text-[11px] font-semibold text-[#141518] whitespace-nowrap"
-            >
-              التوصيل
-            </a>
             <button
               type="button"
               onClick={() => {
@@ -905,14 +866,6 @@ export function StorefrontApp() {
             </div>
           )}
         </section>
-
-        <div ref={deliverySectionRef}>
-          <DeliveryEstimatorSection
-            wilayas={store.wilayas}
-            offices={store.offices}
-            overrides={store.municipalityOverrides}
-          />
-        </div>
       </main>
 
       <footer id="contact" className="bg-[#121316] text-white border-t border-white/10">
@@ -977,13 +930,6 @@ export function StorefrontApp() {
             <div className="flex items-center gap-5">
               <a href="#collection" className="hover:text-white transition-colors">
                 التشكيلة
-              </a>
-              <a
-                href="#delivery"
-                onClick={() => void ensureDeliveryMetaLoaded()}
-                className="hover:text-white transition-colors"
-              >
-                التوصيل
               </a>
               <a href="#contact" className="hover:text-white transition-colors">
                 تواصل معنا

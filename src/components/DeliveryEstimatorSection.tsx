@@ -74,14 +74,29 @@ export function DeliveryEstimatorSection({
   const effectiveOfficeName =
     activeOffices.find((o) => o.id === effectiveOfficeId)?.name || 'مكتب التوصيل';
 
+  const wilayaAvailabilityMap = useMemo(() => {
+    const map = new Map<string, { anyAvailable: boolean; homeAvailable: boolean; deskAvailable: boolean }>();
+    for (const w of wilayas) {
+      map.set(
+        w.code,
+        doesWilayaHaveAnyDelivery({
+          wilaya: w,
+          offices: activeOffices,
+          overrides,
+        })
+      );
+    }
+    return map;
+  }, [wilayas, activeOffices, overrides]);
+
   const wilayaAvailability = useMemo(
     () =>
-      doesWilayaHaveAnyDelivery({
-        wilaya: currentWilaya,
-        offices: activeOffices,
-        overrides,
-      }),
-    [currentWilaya, activeOffices, overrides]
+      (currentWilaya && wilayaAvailabilityMap.get(currentWilaya.code)) || {
+        anyAvailable: false,
+        homeAvailable: false,
+        deskAvailable: false,
+      },
+    [currentWilaya, wilayaAvailabilityMap]
   );
 
   const homeOption = resolveDeliveryFee({
@@ -115,7 +130,7 @@ export function DeliveryEstimatorSection({
     }
   }, [anyAvailable, homeAvailable, deskAvailable, deliveryType]);
 
-  const { fee, isOverride, available } = resolveDeliveryFee({
+  const { fee, available } = resolveDeliveryFee({
     wilaya: currentWilaya,
     municipality: selectedMunicipality,
     officeId: effectiveOfficeId,
@@ -159,11 +174,11 @@ export function DeliveryEstimatorSection({
                 <option value="">جاري تحميل قائمة 69 ولاية...</option>
               ) : (
                 wilayas.map((w) => {
-                  const avail = doesWilayaHaveAnyDelivery({
-                    wilaya: w,
-                    offices: activeOffices,
-                    overrides,
-                  });
+                  const avail = wilayaAvailabilityMap.get(w.code) || {
+                    anyAvailable: false,
+                    homeAvailable: false,
+                    deskAvailable: false,
+                  };
                   let suffix = '';
                   if (!avail.anyAvailable) suffix = ' — لا يوجد توصيل';
                   else if (!avail.deskAvailable) suffix = ' — منزل فقط';
@@ -274,7 +289,6 @@ export function DeliveryEstimatorSection({
                 <span>
                   {currentWilaya?.nameAr} · بلدية {selectedMunicipality || 'المركز'}
                 </span>
-                {isOverride && <span className="text-[#D2A773]">· تعريفة مخصصة للبلدية</span>}
               </div>
               <p className="text-sm text-white/85">
                 المكتب:{' '}

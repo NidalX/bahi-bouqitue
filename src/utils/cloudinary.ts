@@ -22,7 +22,7 @@ export function optimizeImageUrl(url?: string, maxWidth = 720): string {
     return clean;
   }
   const w = Math.max(120, Math.round(maxWidth));
-  return `${clean.slice(0, idx + marker.length)}f_auto,q_auto,w_${w},c_limit/${rest}`;
+  return `${clean.slice(0, idx + marker.length)}f_auto,q_auto:good,w_${w},c_limit/${rest}`;
 }
 
 export interface CloudinaryConfig {

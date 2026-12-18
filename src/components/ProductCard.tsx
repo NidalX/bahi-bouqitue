@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Minus, Plus, Shirt, ShoppingBag } from 'lucide-react';
 import type { Product, SizeKey } from '../types/store';
 import { SIZES } from '../types/store';
@@ -17,7 +17,7 @@ interface ProductCardProps {
   prioritizeImage?: boolean;
 }
 
-export function ProductCard({
+export const ProductCard = memo(function ProductCard({
   product,
   onAddToCart,
   prioritizeImage = false,
@@ -254,7 +254,7 @@ export function ProductCard({
                   {!failedImages[idx] ? (
                     shouldRenderImage ? (
                       <img
-                        src={optimizeImageUrl(imgUrl, 720)}
+                        src={optimizeImageUrl(imgUrl, 560)}
                         alt={`${product.name} ${displayedImages.length > 1 ? idx + 1 : ''}`}
                         draggable={false}
                         loading={prioritizeImage && idx === 0 ? 'eager' : 'lazy'}
@@ -472,4 +472,4 @@ export function ProductCard({
       </div>
     </article>
   );
-}
+});

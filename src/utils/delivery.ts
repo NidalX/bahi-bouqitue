@@ -123,20 +123,11 @@ export function getWilayaDeliveryAvailability(
       (o) => o.wilayaCode === wilaya.code && o.officeId === officeId && o.homePrice > 0
     )
   );
-  const wilayaAllowsDesk = Boolean(
-    rate &&
-      rate.available !== false &&
-      rate.deskAvailable !== false &&
-      typeof rate.deskPrice === 'number' &&
-      rate.deskPrice > 0
+  const deskAvailable = Boolean(
+    overrides?.some(
+      (o) => o.wilayaCode === wilaya.code && o.officeId === officeId && o.deskPrice > 0
+    )
   );
-  const deskAvailable =
-    wilayaAllowsDesk &&
-    Boolean(
-      overrides?.some(
-        (o) => o.wilayaCode === wilaya.code && o.officeId === officeId && o.deskPrice > 0
-      )
-    );
   const homeAvailable = baseHomeAvailable || overrideHomeAvailable;
   return {
     anyAvailable: homeAvailable || deskAvailable,
@@ -179,17 +170,8 @@ export function resolveDeliveryFee(params: {
   const homeAvailable = homeFee > 0;
   const isHomeOverride = Boolean(override && override.homePrice !== baseHomeFee);
 
-  const wilayaAllowsDesk = Boolean(
-    rate &&
-      rate.available !== false &&
-      rate.deskAvailable !== false &&
-      typeof rate.deskPrice === 'number' &&
-      rate.deskPrice > 0
-  );
-
-  // Desk delivery is ONLY available when the wilaya enables desk mode AND the municipality was explicitly added with deskPrice > 0
-  const deskFee =
-    wilayaAllowsDesk && override && override.deskPrice > 0 ? Math.max(0, override.deskPrice) : 0;
+  // Desk delivery is ONLY available for municipalities explicitly added with deskPrice > 0
+  const deskFee = override && override.deskPrice > 0 ? Math.max(0, override.deskPrice) : 0;
   const deskAvailable = deskFee > 0;
 
   const anyAvailable = homeAvailable || deskAvailable;

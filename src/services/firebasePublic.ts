@@ -169,6 +169,10 @@ let cachedStoreSettingsPromise: {
   promise: Promise<StoreSettings | null>;
 } | null = null;
 
+export function invalidatePublicStoreSettingsCache(): void {
+  cachedStoreSettingsPromise = null;
+}
+
 async function fetchPublicStoreSettings(): Promise<StoreSettings | null> {
   const now = Date.now();
   if (cachedStoreSettingsPromise && cachedStoreSettingsPromise.expiresAt > now) {
@@ -199,7 +203,7 @@ async function fetchPublicStoreSettings(): Promise<StoreSettings | null> {
   })();
 
   cachedStoreSettingsPromise = {
-    expiresAt: now + 5 * 60_000,
+    expiresAt: now + 5_000,
     promise: loadPromise,
   };
   return loadPromise;
