@@ -140,6 +140,75 @@ function sumColorStocksMap(
   return total;
 }
 
+function findMainMunicipalityName(wilaya: WilayaData | undefined): string {
+  if (!wilaya || !Array.isArray(wilaya.municipalities) || wilaya.municipalities.length === 0) {
+    return '';
+  }
+  const cleanWilayaName = wilaya.nameAr.trim();
+  const exactMatch = wilaya.municipalities.find((m) => m.trim() === cleanWilayaName);
+  return (exactMatch || wilaya.municipalities[0] || '').trim();
+}
+
+function hydrateMainMuniDeskOverrides(
+  wilayasList: WilayaData[],
+  officesList: DeliveryOffice[],
+  overridesList: MunicipalityOverride[]
+): { overrides: MunicipalityOverride[]; changed: boolean } {
+  const officeIds = officesList.length > 0 ? officesList.map((o) => o.id) : ['worldexpress'];
+  const nextOverrides = [...overridesList];
+  let changed = false;
+
+  for (const w of wilayasList) {
+    const mainMuni = findMainMunicipalityName(w);
+    if (!mainMuni) continue;
+
+    for (const officeId of officeIds) {
+      const rate = w.rates?.[officeId];
+      const deskEnabled = Boolean(
+        rate && rate.available !== false && rate.deskAvailable !== false && rate.deskPrice > 0
+      );
+      if (!deskEnabled) continue;
+
+      const hasAnyDeskInWilaya = nextOverrides.some(
+        (o) => o.wilayaCode === w.code && o.officeId === officeId && o.deskPrice > 0
+      );
+      if (hasAnyDeskInWilaya) continue;
+
+      const baseDesk = Math.max(0, Math.round(rate!.deskPrice));
+      const baseHome =
+        rate && rate.available !== false && rate.homeAvailable !== false && rate.homePrice > 0
+          ? Math.max(0, Math.round(rate.homePrice))
+          : 0;
+
+      const existingMainIdx = nextOverrides.findIndex(
+        (o) =>
+          o.wilayaCode === w.code &&
+          o.officeId === officeId &&
+          o.municipalityName.trim() === mainMuni
+      );
+
+      if (existingMainIdx >= 0) {
+        nextOverrides[existingMainIdx] = {
+          ...nextOverrides[existingMainIdx],
+          deskPrice: baseDesk,
+        };
+      } else {
+        nextOverrides.unshift({
+          id: `ovr-${w.code}-${officeId}-main-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          wilayaCode: w.code,
+          municipalityName: mainMuni,
+          officeId,
+          homePrice: baseHome,
+          deskPrice: baseDesk,
+        });
+      }
+      changed = true;
+    }
+  }
+
+  return { overrides: nextOverrides, changed };
+}
+
 export function AdminDashboard({
   products,
   offices,
@@ -249,6 +318,7 @@ export function AdminDashboard({
   const [customHomeMuniName, setCustomHomeMuniName] = useState('');
   const [customHomePrice, setCustomHomePrice] = useState('700');
   const [muniOverrideDrafts, setMuniOverrideDrafts] = useState<Record<string, string>>({});
+  const [wilayaRateDrafts, setWilayaRateDrafts] = useState<Record<string, string>>({});
   const [deliveryDirty, setDeliveryDirty] = useState(false);
 
   const [deliveryLoaded, setDeliveryLoaded] = useState(false);
@@ -401,6 +471,7 @@ export function AdminDashboard({
     fetchAdminDeliveryBundleFromFirestore()
       .then(async (res) => {
         if (!active) return;
+        const resolvedOffices = res.offices.length > 0 ? res.offices : localOffices;
         if (res.offices.length > 0) {
           setLocalOffices(res.offices);
           setPersistedOfficeIds(res.offices.map((o) => o.id));
@@ -408,17 +479,22 @@ export function AdminDashboard({
             res.offices.some((o) => o.id === curr) ? curr : res.offices[0].id
           );
         }
-        if (res.wilayas.length > 0) {
-          setLocalWilayas(res.wilayas);
-        } else {
+        let resolvedWilayas = res.wilayas;
+        if (resolvedWilayas.length === 0) {
           const { buildInitialWilayas } = await import('../data/algeriaWilayas');
-          if (active) {
-            setLocalWilayas(buildInitialWilayas());
-          }
+          if (!active) return;
+          resolvedWilayas = buildInitialWilayas();
         }
-        setLocalOverrides(res.municipalityOverrides);
+        setLocalWilayas(resolvedWilayas);
+        const hydrated = hydrateMainMuniDeskOverrides(
+          resolvedWilayas,
+          resolvedOffices,
+          res.municipalityOverrides
+        );
+        setLocalOverrides(hydrated.overrides);
         setPersistedOverrideIds(res.municipalityOverrides.map((o) => o.id));
-        setDeliveryDirty(false);
+        setWilayaRateDrafts({});
+        setDeliveryDirty(hydrated.changed);
         setDeliveryLoaded(true);
       })
       .catch(async () => {
@@ -1373,26 +1449,78 @@ export function AdminDashboard({
       : 0;
   };
 
-  const syncWilayaHomePriceInOverrides = (
-    wilayaCode: string,
-    officeId: string,
-    oldBaseHome: number,
-    nextHome: number
-  ) => {
-    if (oldBaseHome === nextHome) return;
+  const getWilayaBaseDeskPrice = (wilaya: WilayaData | undefined, officeId: string): number => {
+    const rate = wilaya?.rates?.[officeId];
+    return rate && rate.available !== false && rate.deskAvailable !== false && rate.deskPrice > 0
+      ? Math.max(0, Math.round(rate.deskPrice))
+      : 0;
+  };
+
+  const syncOverridesForWilayaChange = (params: {
+    wilaya: WilayaData | undefined;
+    officeId: string;
+    oldBaseHome: number;
+    nextHome: number;
+    oldBaseDesk: number;
+    nextDesk: number;
+    syncMainMuniDesk: boolean;
+  }) => {
+    const {
+      wilaya,
+      officeId,
+      oldBaseHome,
+      nextHome,
+      oldBaseDesk,
+      nextDesk,
+      syncMainMuniDesk,
+    } = params;
+    if (!wilaya) return;
+    const homeChanged = oldBaseHome !== nextHome;
+    if (!homeChanged && !syncMainMuniDesk) return;
+
+    const mainMuni = findMainMunicipalityName(wilaya);
+
     setLocalOverrides((prev) => {
+      let mainMuniHandled = false;
       const nextList: MunicipalityOverride[] = [];
+
       for (const ov of prev) {
-        if (ov.wilayaCode === wilayaCode && ov.officeId === officeId) {
-          const syncedHome = ov.homePrice === oldBaseHome ? nextHome : ov.homePrice;
-          if (syncedHome === nextHome && ov.deskPrice === 0) {
-            continue;
-          }
-          nextList.push({ ...ov, homePrice: syncedHome });
-        } else {
+        if (ov.wilayaCode !== wilaya.code || ov.officeId !== officeId) {
           nextList.push(ov);
+          continue;
         }
+
+        const syncedHome =
+          homeChanged && ov.homePrice === oldBaseHome ? nextHome : ov.homePrice;
+        let nextOvDesk = ov.deskPrice;
+
+        if (syncMainMuniDesk && mainMuni && ov.municipalityName.trim() === mainMuni) {
+          mainMuniHandled = true;
+          nextOvDesk = nextDesk > 0 ? nextDesk : 0;
+        }
+
+        if (syncedHome === nextHome && nextOvDesk === 0) {
+          continue;
+        }
+
+        nextList.push({
+          ...ov,
+          homePrice: syncedHome,
+          deskPrice: nextOvDesk,
+        });
       }
+
+      if (syncMainMuniDesk && nextDesk > 0 && mainMuni && !mainMuniHandled) {
+        nextList.unshift({
+          id: `ovr-${wilaya.code}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          wilayaCode: wilaya.code,
+          municipalityName: mainMuni,
+          officeId,
+          homePrice: nextHome,
+          deskPrice: nextDesk,
+        });
+      }
+
       return nextList;
     });
   };
@@ -1405,8 +1533,10 @@ export function AdminDashboard({
     const clean = Math.max(0, Math.round(value || 0));
     const targetWilaya = localWilayas.find((w) => w.code === wilayaCode);
     const oldBaseHome = getWilayaBaseHomePrice(targetWilaya, selectedOfficeId);
+    const oldBaseDesk = getWilayaBaseDeskPrice(targetWilaya, selectedOfficeId);
 
     setDeliveryDirty(true);
+    setMuniWilayaCode(wilayaCode);
     setLocalWilayas((prev) =>
       prev.map((w) => {
         if (w.code !== wilayaCode) return w;
@@ -1432,7 +1562,25 @@ export function AdminDashboard({
     );
 
     if (field === 'homePrice') {
-      syncWilayaHomePriceInOverrides(wilayaCode, selectedOfficeId, oldBaseHome, clean);
+      syncOverridesForWilayaChange({
+        wilaya: targetWilaya,
+        officeId: selectedOfficeId,
+        oldBaseHome,
+        nextHome: clean,
+        oldBaseDesk,
+        nextDesk: oldBaseDesk,
+        syncMainMuniDesk: false,
+      });
+    } else {
+      syncOverridesForWilayaChange({
+        wilaya: targetWilaya,
+        officeId: selectedOfficeId,
+        oldBaseHome,
+        nextHome: oldBaseHome,
+        oldBaseDesk,
+        nextDesk: clean,
+        syncMainMuniDesk: true,
+      });
     }
   };
 
@@ -1442,6 +1590,7 @@ export function AdminDashboard({
   ) => {
     const targetWilaya = localWilayas.find((w) => w.code === wilayaCode);
     const oldBaseHome = getWilayaBaseHomePrice(targetWilaya, selectedOfficeId);
+    const oldBaseDesk = getWilayaBaseDeskPrice(targetWilaya, selectedOfficeId);
     const curr = targetWilaya?.rates?.[selectedOfficeId];
     const fallback = defaultRatesByCode.get(wilayaCode) || { homePrice: 700, deskPrice: 450 };
 
@@ -1458,7 +1607,17 @@ export function AdminDashboard({
           : fallback.deskPrice
         : 0;
 
+    setWilayaRateDrafts((prev) => {
+      const homeKey = `${wilayaCode}::${selectedOfficeId}::home`;
+      const deskKey = `${wilayaCode}::${selectedOfficeId}::desk`;
+      if (!(homeKey in prev) && !(deskKey in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[homeKey];
+      delete copy[deskKey];
+      return copy;
+    });
     setDeliveryDirty(true);
+    setMuniWilayaCode(wilayaCode);
     setLocalWilayas((prev) =>
       prev.map((w) => {
         if (w.code !== wilayaCode) return w;
@@ -1475,7 +1634,15 @@ export function AdminDashboard({
       })
     );
 
-    syncWilayaHomePriceInOverrides(wilayaCode, selectedOfficeId, oldBaseHome, nextHome);
+    syncOverridesForWilayaChange({
+      wilaya: targetWilaya,
+      officeId: selectedOfficeId,
+      oldBaseHome,
+      nextHome,
+      oldBaseDesk,
+      nextDesk,
+      syncMainMuniDesk: true,
+    });
   };
 
   const handleClearWilayaOverrides = (wilayaCode: string) => {
@@ -1506,6 +1673,7 @@ export function AdminDashboard({
     const nextHome = Math.max(0, Math.round(nextHomeRaw || 0));
     const targetWilaya = localWilayas.find((w) => w.code === wilayaCode);
     const oldBaseHome = getWilayaBaseHomePrice(targetWilaya, selectedOfficeId);
+    const oldBaseDesk = getWilayaBaseDeskPrice(targetWilaya, selectedOfficeId);
     const currDesk = Math.max(
       0,
       Math.round(targetWilaya?.rates?.[selectedOfficeId]?.deskPrice ?? 0)
@@ -1529,7 +1697,15 @@ export function AdminDashboard({
       })
     );
 
-    syncWilayaHomePriceInOverrides(wilayaCode, selectedOfficeId, oldBaseHome, nextHome);
+    syncOverridesForWilayaChange({
+      wilaya: targetWilaya,
+      officeId: selectedOfficeId,
+      oldBaseHome,
+      nextHome,
+      oldBaseDesk,
+      nextDesk: oldBaseDesk,
+      syncMainMuniDesk: false,
+    });
   };
 
   const handleAddOffice = () => {
@@ -1693,8 +1869,14 @@ export function AdminDashboard({
     const cleanPrice = Math.max(0, Math.round(priceRaw || 0));
     if (!cleanMuni || cleanPrice <= 0) return;
 
+    const mainMuni = findMainMunicipalityName(currentMuniWilaya);
     const currentRate = currentMuniWilaya.rates?.[selectedOfficeId];
-    if (!currentRate || currentRate.deskAvailable === false || currentRate.deskPrice <= 0) {
+    if (
+      cleanMuni === mainMuni ||
+      !currentRate ||
+      currentRate.deskAvailable === false ||
+      currentRate.deskPrice <= 0
+    ) {
       setLocalWilayas((prev) =>
         prev.map((w) => {
           if (w.code !== currentMuniWilaya.code) return w;
@@ -1746,6 +1928,33 @@ export function AdminDashboard({
       preservedHome,
       0
     );
+
+    const hasRemainingDesk = localOverrides.some(
+      (o) =>
+        o.wilayaCode === currentMuniWilaya.code &&
+        o.officeId === selectedOfficeId &&
+        o.municipalityName.trim() !== cleanMuni &&
+        o.deskPrice > 0
+    );
+    if (!hasRemainingDesk) {
+      setLocalWilayas((prev) =>
+        prev.map((w) => {
+          if (w.code !== currentMuniWilaya.code) return w;
+          const curr = w.rates?.[selectedOfficeId];
+          const prevHome = Math.max(0, Math.round(curr?.homePrice ?? 0));
+          return {
+            ...w,
+            rates: {
+              ...w.rates,
+              [selectedOfficeId]: normalizeOfficeRate({
+                homePrice: prevHome,
+                deskPrice: 0,
+              }),
+            },
+          };
+        })
+      );
+    }
   };
 
   const handleSetCustomHomeMunicipality = (municipalityName: string, priceRaw: number) => {
@@ -3691,36 +3900,96 @@ export function AdminDashboard({
                               </div>
                             </td>
                             <td className="py-2 px-3">
-                              <input
-                                type="number"
-                                min={0}
-                                disabled={!homeEnabled}
-                                value={homeEnabled ? rate.homePrice : 0}
-                                onChange={(e) =>
-                                  handleWilayaRateEdit(w.code, 'homePrice', Number(e.target.value))
-                                }
-                                className={`h-8 w-24 rounded-md border px-2 font-mono-num ${
-                                  homeEnabled
-                                    ? 'border-black/15 bg-white text-[#141518]'
-                                    : 'border-black/10 bg-[#F2F2EE] text-[#888A90] cursor-not-allowed'
-                                }`}
-                              />
+                              {(() => {
+                                const key = `${w.code}::${selectedOfficeId}::home`;
+                                const displayVal =
+                                  key in wilayaRateDrafts
+                                    ? wilayaRateDrafts[key]
+                                    : homeEnabled
+                                      ? String(rate.homePrice)
+                                      : '0';
+                                return (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    disabled={!homeEnabled}
+                                    value={displayVal}
+                                    onChange={(e) => {
+                                      const raw = e.target.value;
+                                      setWilayaRateDrafts((prev) => ({ ...prev, [key]: raw }));
+                                      if (raw.trim() !== '') {
+                                        const parsed = Math.round(Number(raw) || 0);
+                                        if (parsed > 0) {
+                                          handleWilayaRateEdit(w.code, 'homePrice', parsed);
+                                        }
+                                      }
+                                    }}
+                                    onBlur={(e) => {
+                                      const raw = e.target.value.trim();
+                                      setWilayaRateDrafts((prev) => {
+                                        if (!(key in prev)) return prev;
+                                        const copy = { ...prev };
+                                        delete copy[key];
+                                        return copy;
+                                      });
+                                      if (raw === '' || Number(raw) <= 0) {
+                                        handleWilayaRateEdit(w.code, 'homePrice', 0);
+                                      }
+                                    }}
+                                    className={`h-8 w-24 rounded-md border px-2 font-mono-num ${
+                                      homeEnabled
+                                        ? 'border-black/15 bg-white text-[#141518]'
+                                        : 'border-black/10 bg-[#F2F2EE] text-[#888A90] cursor-not-allowed'
+                                    }`}
+                                  />
+                                );
+                              })()}
                             </td>
                             <td className="py-2 px-3">
-                              <input
-                                type="number"
-                                min={0}
-                                disabled={!deskEnabled}
-                                value={deskEnabled ? rate.deskPrice : 0}
-                                onChange={(e) =>
-                                  handleWilayaRateEdit(w.code, 'deskPrice', Number(e.target.value))
-                                }
-                                className={`h-8 w-24 rounded-md border px-2 font-mono-num ${
-                                  deskEnabled
-                                    ? 'border-black/15 bg-white text-[#141518]'
-                                    : 'border-black/10 bg-[#F2F2EE] text-[#888A90] cursor-not-allowed'
-                                }`}
-                              />
+                              {(() => {
+                                const key = `${w.code}::${selectedOfficeId}::desk`;
+                                const displayVal =
+                                  key in wilayaRateDrafts
+                                    ? wilayaRateDrafts[key]
+                                    : deskEnabled
+                                      ? String(rate.deskPrice)
+                                      : '0';
+                                return (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    disabled={!deskEnabled}
+                                    value={displayVal}
+                                    onChange={(e) => {
+                                      const raw = e.target.value;
+                                      setWilayaRateDrafts((prev) => ({ ...prev, [key]: raw }));
+                                      if (raw.trim() !== '') {
+                                        const parsed = Math.round(Number(raw) || 0);
+                                        if (parsed > 0) {
+                                          handleWilayaRateEdit(w.code, 'deskPrice', parsed);
+                                        }
+                                      }
+                                    }}
+                                    onBlur={(e) => {
+                                      const raw = e.target.value.trim();
+                                      setWilayaRateDrafts((prev) => {
+                                        if (!(key in prev)) return prev;
+                                        const copy = { ...prev };
+                                        delete copy[key];
+                                        return copy;
+                                      });
+                                      if (raw === '' || Number(raw) <= 0) {
+                                        handleWilayaRateEdit(w.code, 'deskPrice', 0);
+                                      }
+                                    }}
+                                    className={`h-8 w-24 rounded-md border px-2 font-mono-num ${
+                                      deskEnabled
+                                        ? 'border-black/15 bg-white text-[#141518]'
+                                        : 'border-black/10 bg-[#F2F2EE] text-[#888A90] cursor-not-allowed'
+                                    }`}
+                                  />
+                                );
+                              })()}
                             </td>
                           </tr>
                         );
